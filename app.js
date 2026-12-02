@@ -12018,7 +12018,13 @@ calendarMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() +
 render();
 }
 function goHistoryToday(){ selectedDate=todayDate(); calendarMonth=new Date(selectedDate.getFullYear(),selectedDate.getMonth(),1); render(); }
-function editDay(dateStr){ currentDate=new Date(dateStr+'T00:00:00'); currentDate.setHours(0,0,0,0); view='today'; render(); }
+function editDay(dateStr){
+navRememberView(view);
+currentDate = new Date(dateStr+'T00:00:00');
+currentDate.setHours(0,0,0,0);
+view = 'today';
+render();
+}
 function unskipHistoryDay(dateStr){
   if(!confirm(t('hist.cancelSkipConfirm'))) return;
   const logs=store.logs;
@@ -13575,7 +13581,12 @@ function renderStats(){
   document.getElementById('app').innerHTML=html;
   animateCounters(document.getElementById('app'));
 }
-function openExerciseStats(logKey){ statsExerciseId = logBaseId(logKey); view = 'stats-ex'; render(); }
+function openExerciseStats(logKey){
+navRememberView(view);
+statsExerciseId = logBaseId(logKey);
+view = 'stats-ex';
+render();
+}
 function renderExerciseStats(){
     const exId=statsExerciseId;
     const ex=EX[exId];
@@ -17248,12 +17259,14 @@ function render(){
       const oldV = __animState.view === 'stats-ex' ? 'stats' : __animState.view;
       const newV = view === 'stats-ex' ? 'stats' : view;
       if (oldV !== newV) {
-        clearTimeout(__appAnimTimer);
-        app.classList.remove('app-anim');
-        void app.offsetWidth;
-        app.classList.add('app-anim');
-        __appAnimTimer = setTimeout(() => app.classList.remove('app-anim'), 260);
-      }
+clearTimeout(__appAnimTimer);
+const cls = __navBackAnim ? 'app-back' : 'app-anim';
+__navBackAnim = false;
+app.classList.remove('app-anim', 'app-back');
+void app.offsetWidth;
+app.classList.add(cls);
+__appAnimTimer = setTimeout(() => app.classList.remove('app-anim', 'app-back'), 320);
+}
     }
     __animState.view = view;
 
@@ -17281,6 +17294,7 @@ __animState.view = view;
 __animState.form = null;
 }
 requestAnimationFrame(() => refreshVisibleTrainCharts());
+navSyncBackEntry();
 }
 
 function renderInner(){
@@ -17299,31 +17313,32 @@ function renderInner(){
 }
 
 function setView(v){
-  if(view === 'custom' && v !== 'custom'){
-    const hasPending = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
-    const hasUnsaved = isCustomDirty();
-    if(hasPending || hasUnsaved){
-      if(confirm(t('plan.saveBeforeLeave'))){
-        onbAdding = false;
-        onbEditingIdx = null;
-        onbAddingBlock = false;
-        editingChildIdx = null;
-        if (validateAllBlockNames()) saveOnbPlanToStore();
-      } else {
-        loadOnbPlanFromStore();
-      }
-    }
-  }
-
-  if(v === 'custom' && prevView !== 'custom'){
-    blockEditPath = [];
-    loadOnbPlanFromStore();
-  }
-  prevView = v;
-  view = v;
-  if(v === 'stats') statsExerciseId = null;
-  render();
+if(view === 'custom' && v !== 'custom'){
+const hasPending = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
+const hasUnsaved = isCustomDirty();
+if(hasPending || hasUnsaved){
+if(confirm(t('plan.saveBeforeLeave'))){
+onbAdding = false;
+onbEditingIdx = null;
+onbAddingBlock = false;
+editingChildIdx = null;
+if (validateAllBlockNames()) saveOnbPlanToStore();
+} else {
+loadOnbPlanFromStore();
 }
+}
+}
+if(v !== view && !__navSuppressViewPush) navRememberView(view);
+if(v === 'custom' && prevView !== 'custom'){
+blockEditPath = [];
+loadOnbPlanFromStore();
+}
+prevView = v;
+view = v;
+if(v === 'stats') statsExerciseId = null;
+render();
+}
+
 function shiftDay(d){
 const app = document.getElementById('app');
 if(__smReduce() || !app){
@@ -17435,6 +17450,156 @@ function getExerciseBadges(logKey, log, dateStr){
     const steadyHtml = steady ? `<span class="pr-badge pr-max" title="${t('misc.allSameMax')}">🎯 ${steady.count}×${steady.r}</span>` : '';
     return pr + steadyHtml;
 }
+
+/* ============================================================
+   СИСТЕМНАЯ КНОПКА «НАЗАД» = НАВИГАЦИЯ ВНУТРИ ПРИЛОЖЕНИЯ
+============================================================ */
+let __navReady = false;
+let __navPushed = false;
+let __navExitArmed = false;
+let __navExitTimer = null;
+let __navObserver = null;
+let __navViewStack = [];
+let __navSuppressViewPush = false;
+let __navBackAnim = false;
+
+// Слои, которые «назад» закрывает первыми (сверху вниз по z-index)
+const APP_BACK_OVERLAYS = [
+['#app-update-modal',            () => dismissAppUpdateModal()],
+['.goal-detail-backdrop',        () => closeGoalCardPopup()],
+['#tournament-final-popup',      () => closeTournamentFinalPopup()],
+['#tournament-daily-popup',      () => closeTournamentDailyPopup()],
+['#tournament-achievement-detail',() => closeTournamentAchievementDetails()],
+['#developer-grant-modal',       () => closeDeveloperGrantModal()],
+['#rating-modal',                () => closeRatingModal()],
+['#move-modal',                  () => closeMoveModal()],
+['#fortune-modal',               () => closeFortunePicker()],
+['#challenges-modal',            () => closeChallengesModal()],
+['#adhoc-modal',                 () => closeAdHocPicker()],
+['#marker-modal',                () => closeMarkerModal()],
+['#changelog-modal',             () => closeChangelogModal()]
+];
+
+function navRememberView(v){
+if(!v || v === 'onboarding') return;
+if(__navViewStack[__navViewStack.length - 1] === v) return;
+__navViewStack.push(v);
+if(__navViewStack.length > 30) __navViewStack.shift();
+}
+
+// Что сделает «назад» прямо сейчас (null — приложение на главном экране)
+function appBackAction(){
+if(document.getElementById('bw-prompt-modal')) return null;
+if(document.getElementById('tutorial-modal')) return null;
+if(typeof tutorialState !== 'undefined' && tutorialState.active) return null;
+
+for(const [sel, close] of APP_BACK_OVERLAYS){
+const el = document.querySelector(sel);
+if(!el || el.classList.contains('modal-closing')) continue;
+if(sel === '#adhoc-modal' && el.style.display === 'none') continue;
+return close;
+}
+
+if(view === 'stats-ex'){
+return () => {
+__navBackAnim = true;
+__navSuppressViewPush = true;
+setView('stats');
+__navSuppressViewPush = false;
+};
+}
+if(view === 'custom'){
+if(editingChildIdx !== null) return () => onCancelChildEdit();
+if(onbAddingBlock)           return () => cancelAddExistingBlock();
+if(onbAdding)                return () => onbCancelAdd();
+if(onbEditingIdx !== null)   return () => onbCancelEdit();
+if(blockEditPath.length)     return () => goToBreadcrumb(blockEditPath.length - 1);
+}
+if(view === 'onboarding' && wizardState.mode && wizardState.step > 0){
+return () => wizardPrev();
+}
+if(view === 'search' && searchQuery){
+return () => { searchQuery = ''; render(); };
+}
+if(__navViewStack.length){
+return () => {
+const v = __navViewStack.pop();
+__navBackAnim = true;
+__navSuppressViewPush = true;
+setView(v);
+__navSuppressViewPush = false;
+};
+}
+return null;
+}
+
+// Держим ровно одну запись истории сверху — она и перехватывает «назад»
+function navEnsureGuard(){
+if(!__navReady || __navPushed || __navExitArmed) return;
+__navPushed = true;
+try{ history.pushState({ __appBack:1 }, ''); }
+catch(e){ __navPushed = false; }
+}
+
+function navSyncBackEntry(){
+if(__navExitArmed){
+__navExitArmed = false;
+clearTimeout(__navExitTimer);
+}
+navEnsureGuard();
+}
+
+function onAppBackPop(){
+__navPushed = false;
+const action = appBackAction();
+if(action){
+__navExitArmed = false;
+clearTimeout(__navExitTimer);
+action();
+navEnsureGuard();
+return;
+}
+// Главный экран: первое нажатие — подсказка, второе — выход
+if(__navExitArmed){
+__navExitArmed = false;
+clearTimeout(__navExitTimer);
+return;
+}
+__navExitArmed = true;
+showToast(
+getLang() === 'ru' ? 'Нажми «назад» ещё раз, чтобы выйти' : 'Press back again to exit',
+'warn'
+);
+clearTimeout(__navExitTimer);
+__navExitTimer = setTimeout(() => {
+__navExitArmed = false;
+navEnsureGuard();
+}, 2200);
+}
+
+function initAppBackNavigation(){
+if(__navReady) return;
+__navReady = true;
+try{ history.scrollRestoration = 'manual'; }catch(e){}
+window.addEventListener('popstate', onAppBackPop);
+
+// После перезагрузки могли остаться внутри guard-записи — второй не создаём
+if(history.state && history.state.__appBack) __navPushed = true;
+else navEnsureGuard();
+
+if(!__navObserver && typeof MutationObserver !== 'undefined'){
+__navObserver = new MutationObserver(list => {
+const relevant = list.some(m =>
+[...m.addedNodes, ...m.removedNodes].some(n =>
+n.nodeType === 1 && n.id !== 'sm-toasts'
+)
+);
+if(relevant) navSyncBackEntry();
+});
+__navObserver.observe(document.body, { childList:true });
+}
+}
+
 /* ---------- PWA ---------- */
 let deferredPrompt=null;
 window.addEventListener('beforeinstallprompt',(e)=>{
@@ -17586,6 +17751,7 @@ const restoredAfterLangChange = restoreLanguageState();
 syncCustomEx();
 
 migrateBodyWeightHistory();
+initAppBackNavigation();
 if (restoredAfterLangChange && tutorialState.active) {
 
   // ВАЖНО: не загружаем план заново,
@@ -18390,6 +18556,22 @@ s.textContent = `
 .ability-fit-chip:hover{border-color:#3a6a86;color:#bfe4f7;}
 .ability-fit-chip.on{color:#bfe4f7;border-color:#3a6a86;background:#1b2b35;}
 .ability-fit-chip.on i{background:#7cc0e8;box-shadow:0 0 7px #7cc0e899;}
+`;
+document.head.appendChild(s);
+})();
+(function injectBackNavStyles(){
+if(document.getElementById('back-nav-styles')) return;
+const s = document.createElement('style');
+s.id = 'back-nav-styles';
+s.textContent = `
+@keyframes appBackIn{
+  from{opacity:0;transform:translateX(-24px)}
+  to{opacity:1;transform:none}
+}
+#app.app-back{animation:appBackIn .28s cubic-bezier(.22,1,.36,1);}
+@media (prefers-reduced-motion:reduce){
+  #app.app-back{animation:none !important;}
+}
 `;
 document.head.appendChild(s);
 })();
