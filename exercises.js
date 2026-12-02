@@ -5,7 +5,6 @@
  * Это оценочные индексы для приложения, а не точные лабораторные значения %MVIC.
  * Фактическая ЭМГ зависит от техники, амплитуды, темпа, нагрузки и человека.
  */
-
 const EX = {
   barbell_squat: { name:'Приседания со штангой', sets:4, reps:'12-15',
     muscles:{quads:70,glutes:53,adductors:40,hamstrings:25,erectors:35},
@@ -158,6 +157,60 @@ const EX = {
     muscles:{lats:80,biceps:50,teres:40,rhomboids:35,traps:30,rear_delts:20},
     markers:['Тренажер','Волейбол'] },
 
+      // Вариации тяги верхнего блока
+  lat_pulldown_wide: {
+    name:'Тяга верхнего блока широким хватом к груди',
+    sets:4, reps:'10-15',
+    muscles:{
+      lats:88,
+      teres:50,
+      biceps:40,
+      rhomboids:40,
+      traps:30,
+      rear_delts:25
+    },
+    markers:['Тренажер','Волейбол']
+  },
+
+  lat_pulldown_close_neutral: {
+    name:'Тяга верхнего блока узким нейтральным хватом',
+    sets:4, reps:'10-15',
+    muscles:{
+      lats:82,
+      biceps:55,
+      brachialis:45,
+      teres:40,
+      rhomboids:40,
+      traps:30
+    },
+    markers:['Тренажер','Волейбол']
+  },
+
+  lat_pulldown_reverse: {
+    name:'Тяга верхнего блока обратным хватом',
+    sets:4, reps:'10-15',
+    muscles:{
+      lats:80,
+      biceps:65,
+      brachialis:40,
+      teres:35,
+      rhomboids:35,
+      traps:25
+    },
+    markers:['Тренажер','Волейбол']
+  },
+
+  // Разгибание рук вниз на верхнем блоке
+  triceps_pushdown: {
+    name:'Разгибание рук на верхнем блоке (трицепс)',
+    sets:4, reps:'10-15',
+    muscles:{
+      triceps:90,
+      anconeus:35
+    },
+    markers:['Тренажер']
+  },
+
   shrugs: { name:'Шраги со штангой/гантелями', sets:4, reps:'12-15',
     muscles:{traps:90,levator_scapulae:45,rhomboids:25,rear_delts:15},
     markers:['Гантели/Штанга/Гиря'] },
@@ -170,7 +223,7 @@ const EX = {
     muscles:{traps:70,delts:60,rear_delts:35,rhomboids:25,biceps:30,brachioradialis:25},
     markers:['Гантели/Штанга/Гиря'] },
 
-  rows_to_waist: { name:'Тяга к поясу', sets:4, reps:'12-15',
+  rows_to_waist: { name:'Тяга нижнего блока к поясу (сидя)', sets:4, reps:'12-15',
     muscles:{rhomboids:75,lats:70,rear_delts:40,traps:35,biceps:45},
     markers:['Тренажер'] },
 
@@ -370,9 +423,13 @@ const EX = {
     muscles:{pectoralis_major:75,triceps:65,delts:45,serratus:35,coracobrachialis:25},
     markers:['Собственный вес','Волейбол'] },
 
-  handstand_pushups: { name:'Отжимания в стойке на руках', sets:4, reps:'6-10',
-    muscles:{delts:85,triceps:65,pectoralis_major:35,traps:30,serratus:40,rotator_cuff:30},
+  handstand_pushups: { name: 'Отжимания в стойке на руках с опорой / у стены', sets:4, reps:'6-10',
+    muscles:{delts:80,triceps:60,pectoralis_major:30,rotator_cuff:30,traps:25,serratus:20},
     markers:['Собственный вес','Волейбол'] },
+
+  handstand_pushups_free: { name: 'Отжимания в стойке на руках без опоры', sets: 4, reps: '1-10',
+    muscles: { delts: 85, triceps: 65,serratus: 40, pectoralis_major: 35, traps: 30, serratus: 40, rotator_cuff: 30},
+  markers: ['Собственный вес', 'Волейбол']},
 
   wide_pushups: { name:'Отжимания с широкой постановкой рук', sets:4, reps:'12-15',
     muscles:{pectoralis_major:85,delts:45,triceps:40,serratus:25,coracobrachialis:20},
@@ -420,6 +477,15 @@ const EX = {
     front_lever: { name:'Выход в горизонт на турнике (Front Lever)', sets:4, reps:'15-30 сек',
       muscles:{rectus_abdominis:75,lats:70,transverse:65,obliques:45,iliopsoas:40,serratus:30},
       markers:['Волейбол', 'Армрестлинг', 'Собственный вес'] },
+          // Пружинящие прыжки на стопах (Pogo Jumps)
+    pogo_jumps: { name:'Прыжки на стопах (Pogo Jumps)', sets:4, reps:'15-25',
+      muscles:{calves:85,foot:55,quads:20,glutes:15,hamstrings:10},
+      markers:['Собственный вес','Волейбол'] },
+
+    // Выпрыгивания из положения сидя
+    seated_jump_squats: { name:'Выпрыгивания из положения сидя', sets:4, reps:'6-10',
+      muscles:{quads:80,glutes:70,calves:40,hamstrings:25,transverse:25},
+      markers:['Собственный вес','Волейбол'] },
 
     // ========== ДОПОЛНИТЕЛЬНЫЕ ПОЛЕЗНЫЕ УПРАЖНЕНИЯ ==========
     // Спина и плечи (Тренажеры)
@@ -474,6 +540,21 @@ const EX = {
     pistol_squats: { name:'Приседания «Пистолетик» на одной ноге', sets:4, reps:'8-12',
       muscles:{quads:80,glutes:70,hamstrings:35,calves:40,transverse:30,abductors:45},
       markers:['Волейбол', 'Собственный вес'] },
+          // Глубокое приседание на одной ноге с использованием тумбы
+    deep_single_leg_box_squat: {
+      name:'Глубокие приседания на тумбу на одной ноге',
+      sets:4,
+      reps:'6-10',
+      muscles:{
+        quads:85,
+        glutes:78,
+        abductors:50,
+        hamstrings:35,
+        calves:30,
+        transverse:35
+      },
+      markers:['Собственный вес','Волейбол']
+    },
 
     // Специфично для Армрестлинга (Предплечье)
     db_forearm_lever: { name:'Рычаг с гантелью на скамье (пронация/супинация)', sets:4, reps:'12-15',
@@ -649,6 +730,7 @@ const WEIGHT_MODES = {
   diamond_pushups: 'bodyweight',
   clap_pushups: 'bodyweight',
   handstand_pushups: 'bodyweight',
+  handstand_pushups_free: 'bodyweight',
   archer_pushups: 'bodyweight',
   pseudo_planche_pushups: 'bodyweight',
   spiderman_pushups: 'bodyweight',
@@ -694,12 +776,15 @@ const WEIGHT_MODES = {
   hyperextension: 'bodyweight',
   y_raises_prone: 'bodyweight',
   // Ноги (тело)
-  jump_squats: 'bodyweight',
+    jump_squats: 'bodyweight',
   box_jumps: 'bodyweight',
   jumping_lunges: 'bodyweight',
   broad_jumps: 'bodyweight',
   single_leg_hops: 'bodyweight',
+  pogo_jumps: 'bodyweight',
+  seated_jump_squats: 'bodyweight',
   pistol_squats: 'bodyweight',
+  deep_single_leg_box_squat: 'bodyweight',
   calf_jumps: 'bodyweight',
   calf_raise_standing: 'bodyweight',
   walk_toes_heels: 'bodyweight',
@@ -716,6 +801,13 @@ const WEIGHT_MODES = {
   reverse_pec_deck: 'total',
   lat_pulldown: 'total',
   rows_to_waist: 'total',
+    // Вариации тяги верхнего блока
+  lat_pulldown_wide: 'total',
+  lat_pulldown_close_neutral: 'total',
+  lat_pulldown_reverse: 'total',
+
+  // Трицепс на верхнем блоке
+  triceps_pushdown: 'total',
   cable_crossover: 'total',
   hammer_strength_press: 'total',
   hammer_strength_row: 'total',
@@ -767,16 +859,30 @@ const BW_FACTORS = {
   pullup_wide: 1.0, muscle_ups: 1.0, l_sit_pullups: 1.0, typewriter_pullups: 1.0,
   explosive_pullups: 1.0, towel_pullups: 1.0, hang_bar: 0.6, one_arm_hang: 1.0,
   front_lever: 0.8, back_lever: 0.8, dragon_flag: 0.5,
-  dips: 0.95, finger_pushups: 0.75, handstand_pushups: 0.95,
+  dips: 0.95, finger_pushups: 0.75, handstand_pushups: 0.95, handstand_pushups_free: 0.95,
 
   // ~60-70% (отжимания, приседы, выпады)
   pushups: 0.65, incline_feet_pushups: 0.72, hands_elevated_pushups: 0.55,
   close_pushups: 0.65, wide_pushups: 0.60, diamond_pushups: 0.68,
   clap_pushups: 0.70, archer_pushups: 0.75, pseudo_planche_pushups: 0.80,
   spiderman_pushups: 0.65, pushup_plus: 0.65,
-  jump_squats: 0.65, box_jumps: 0.70, jumping_lunges: 0.60,
-  broad_jumps: 0.65, single_leg_hops: 1.0, pistol_squats: 0.90,
-  calf_jumps: 0.90, calf_raise_standing: 0.95, walk_toes_heels: 0.95,
+    jump_squats: 0.65,
+  box_jumps: 0.70,
+  jumping_lunges: 0.60,
+  broad_jumps: 0.65,
+  single_leg_hops: 1.0,
+
+  // Новые прыжковые упражнения
+  pogo_jumps: 0.90,
+  seated_jump_squats: 0.70,
+
+  // Односторонние приседания
+  pistol_squats: 0.90,
+  deep_single_leg_box_squat: 0.90,
+
+  calf_jumps: 0.90,
+  calf_raise_standing: 0.95,
+  walk_toes_heels: 0.95,
   glute_bridge_hold: 0.40,
 
   // Кор / пресс (нагрузка сильно ниже)
@@ -830,10 +936,14 @@ const EXERCISE_NAMES_I18N = {
   breath_resistance:                      { ru: 'Дыхание с сопротивлением на выдохе',                     en: 'Breathing with Expiratory Resistance' },
   pullups:                                { ru: 'Подтягивания',                                           en: 'Pull-ups' },
   lat_pulldown:                           { ru: 'Тяга верхнего блока',                                    en: 'Lat Pulldown' },
+    lat_pulldown_wide:                      { ru: 'Тяга верхнего блока широким хватом к груди',           en: 'Wide-Grip Lat Pulldown' },
+  lat_pulldown_close_neutral:             { ru: 'Тяга верхнего блока узким нейтральным хватом',           en: 'Close Neutral-Grip Lat Pulldown' },
+  lat_pulldown_reverse:                   { ru: 'Тяга верхнего блока обратным хватом',                    en: 'Reverse-Grip Lat Pulldown' },
+  triceps_pushdown:                       { ru: 'Разгибание рук на верхнем блоке (трицепс)',              en: 'Cable Triceps Pushdown' },
   shrugs:                                 { ru: 'Шраги со штангой/гантелями',                             en: 'Barbell/Dumbbell Shrugs' },
   y_raises_prone:                         { ru: 'Y-подъёмы лежа на животе',                               en: 'Prone Y-Raises' },
   upright_row:                            { ru: 'Тяга к подбородку',                                      en: 'Upright Row' },
-  rows_to_waist:                          { ru: 'Тяга к поясу',                                           en: 'Row to Waist' },
+  rows_to_waist:                          { ru: 'Тяга нижнего блока к поясу (сидя)',                      en: 'Seated Cable Row' },
   band_pull_apart:                        { ru: 'Разведение рук с резинкой',                              en: 'Band Pull-Apart' },
   reverse_fly_machine:                    { ru: 'Reverse fly в тренажере',                                en: 'Reverse Fly Machine' },
   hyperextension:                         { ru: 'Гиперэкстензия',                                         en: 'Hyperextension' },
@@ -883,7 +993,8 @@ const EXERCISE_NAMES_I18N = {
   rolling_thunder:                        { ru: 'Ролик Тандер (Rolling Thunder) на удержание',            en: 'Rolling Thunder Hold' },
   diamond_pushups:                        { ru: 'Алмазные отжимания (узкий хват)',                        en: 'Diamond Push-ups' },
   clap_pushups:                           { ru: 'Отжимания с хлопком (плиометрика)',                      en: 'Clap Push-ups' },
-  handstand_pushups:                      { ru: 'Отжимания в стойке на руках',                            en: 'Handstand Push-ups' },
+  handstand_pushups:                      { ru: 'Отжимания в стойке на руках с опорой / у стены',         en: 'Push-ups in a handstand with support / against the wall' },
+  handstand_pushups_free:                 { ru: 'Отжимания в стойке на руках без опоры',                  en: 'Freestanding Handstand Push-ups'},
   wide_pushups:                           { ru: 'Отжимания с широкой постановкой рук',                    en: 'Wide Push-ups' },
   chin_ups:                               { ru: 'Подтягивания обратным хватом',                           en: 'Chin-ups' },
   neutral_pullups:                        { ru: 'Подтягивания нейтральным хватом',                        en: 'Neutral-Grip Pull-ups' },
@@ -894,6 +1005,8 @@ const EXERCISE_NAMES_I18N = {
   jumping_lunges:                         { ru: 'Выпады с выпрыгиванием (разножка)',                      en: 'Jumping Lunges' },
   broad_jumps:                            { ru: 'Прыжки в длину с места',                                 en: 'Broad Jumps' },
   single_leg_hops:                        { ru: 'Прыжки на одной ноге',                                   en: 'Single-Leg Hops' },
+  pogo_jumps:                             { ru: 'Прыжки на стопах (Pogo Jumps)',                          en: 'Pogo Jumps (Ankle Hops)' },
+  seated_jump_squats:                     { ru: 'Выпрыгивания из положения сидя',                         en: 'Seated Squat Jumps' },
   towel_pullups:                          { ru: 'Подтягивания с полотенцем',                              en: 'Towel Pull-ups' },
   hammer_strength_press:                  { ru: 'Жим на тренажере Хаммер',                                en: 'Hammer Strength Press' },
   front_lever:                            { ru: 'Выход в горизонт на турнике (Front Lever)',              en: 'Front Lever' },
@@ -910,6 +1023,7 @@ const EXERCISE_NAMES_I18N = {
   explosive_pullups:                      { ru: 'Взрывные подтягивания с хлопком',                        en: 'Explosive Clap Pull-ups' },
   back_lever:                             { ru: 'Выход в горизонт спиной (Back Lever)',                   en: 'Back Lever' },
   pistol_squats:                          { ru: 'Приседания «Пистолетик» на одной ноге',                  en: 'Pistol Squats' },
+    deep_single_leg_box_squat:              { ru: 'Глубокие приседания на тумбу на одной ноге',              en: 'Deep Single-Leg Box Squat' },
   db_forearm_lever:                       { ru: 'Рычаг с гантелью на скамье (пронация/супинация)',         en: 'Dumbbell Forearm Lever (Pronation/Supination)' },
   db_hip_abduction:                       { ru: 'Отведение ноги с гантелью/блином в упоре',               en: 'Dumbbell Hip Abduction' },
   db_arm_adduction:                       { ru: 'Приведение руки через тело с гантелью',                  en: 'Dumbbell Arm Adduction Across Body' },
