@@ -9038,6 +9038,7 @@ function getAbilityStatUI(id){
       metric: 'record',
       range: 30,
       onlyTrained: true,
+      fit: chartFitDefault(),
       hidden: {},
       data: null,
       geom: null,
@@ -9292,8 +9293,9 @@ function buildAbilityChartHtml(abilityId, width){
     ? (viewW < 380 ? 22 : 27)
     : (viewW < 380 ? 40 : 48);
 
-  let plotW = Math.max(minPlot, (n - 1) * basePx);
-  plotW = Math.min(plotW, ABILITY_STAT_MAX_WIDTH - padL - padR);
+  let plotW = ui.fit
+? minPlot
+: Math.min(Math.max(minPlot, (n - 1) * basePx), ABILITY_STAT_MAX_WIDTH - padL - padR);
   const px = n > 1 ? plotW / (n - 1) : plotW;
   const W = Math.round(plotW + padL + padR);
 
@@ -9321,7 +9323,7 @@ function buildAbilityChartHtml(abilityId, width){
     axisTicks += `<text x="${padL - 6}" y="${(y + 3.4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#8a8a8a">${v}</text>`;
   }
 
-  const stride = Math.max(1, Math.ceil(52 / Math.max(6, px)));
+  const stride = Math.max(1, Math.ceil(52 / Math.max(1, px)));
   const idxs = [];
   for(let i = 0; i < n; i += stride) idxs.push(i);
   if(n > 1 && idxs[idxs.length - 1] !== n - 1 && (n - 1 - idxs[idxs.length - 1]) >= stride * 0.5){
@@ -9340,20 +9342,21 @@ function buildAbilityChartHtml(abilityId, width){
   }
 
   const showDots = px >= 14 && n <= 260;
-  let lines = '', dots = '';
-  const endLabels = [];
-  visible.slice().reverse().forEach(s => {
-    const isPrimary = s.key === primaryKey;
-    const pts = buckets.map((b, i) => `${xAt(i).toFixed(1)},${yAt(b.values[s.key][metric]).toFixed(1)}`).join(' ');
-    lines += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="${isPrimary ? 2.4 : 1.6}" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="${s.dash}"` : ''} opacity="${isPrimary ? 1 : .92}"/>`;
-    if(showDots){
-      buckets.forEach((b, i) => {
-        const v = b.values[s.key][metric];
-        dots += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="${isPrimary ? 2.7 : 2}" fill="#1b1b1b" stroke="${s.color}" stroke-width="${isPrimary ? 1.7 : 1.3}"/>`;
-      });
-    }
-    endLabels.push({ y: yAt(buckets[n - 1].values[s.key][metric]), color: s.color, text: s.short });
-  });
+let lines = '', dots = '';
+const endLabels = [];
+visible.slice().reverse().forEach(s => {
+const isPrimary = s.key === primaryKey;
+const vals = buckets.map(b => Number(b.values[s.key][metric]) || 0);
+const pts = buckets.map((b, i) => `${xAt(i).toFixed(1)},${yAt(vals[i]).toFixed(1)}`).join(' ');
+lines += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="${isPrimary ? 2.4 : 1.6}" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="${s.dash}"` : ''} opacity="${isPrimary ? 1 : .92}"/>`;
+if(showDots){
+buckets.forEach((b, i) => {
+if(!chartDotVisible(vals, i)) return;
+dots += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(vals[i]).toFixed(1)}" r="${isPrimary ? 2.7 : 2}" fill="#1b1b1b" stroke="${s.color}" stroke-width="${isPrimary ? 1.7 : 1.3}"/>`;
+});
+}
+endLabels.push({ y: yAt(vals[n - 1]), color: s.color, text: s.short });
+});
 
   let endLabelsHtml = '';
   if(viewW >= 430 && visible.length <= 4 && n > 1){
@@ -9373,8 +9376,11 @@ function buildAbilityChartHtml(abilityId, width){
   ).join('');
 
   const navLabel = gt('chartScrollLabel');
+  const footHtml = ui.fit
+? `<div class="ability-chart-foot"><div class="ability-chart-nav"><span class="ability-chart-range" data-chart-range></span></div><div class="ability-chart-hint">${chartFitText('График сжат до ширины экрана — прокрутка не нужна.','Chart fits the screen width — no scrolling needed.')}</div></div>`
+: `<div class="ability-chart-foot"><div class="ability-chart-nav"><button type="button" data-chart-prev onclick="abilityChartNudge('${abilityId}',-1)" title="${gt('back')}">‹</button><span class="ability-chart-range" data-chart-range></span><button type="button" data-chart-next onclick="abilityChartNudge('${abilityId}',1)" title="${gt('forward')}">›</button><button type="button" class="ability-chart-now" onclick="abilityChartToNow('${abilityId}')">${gt('latest')}</button></div><div class="ability-chart-hint">${gt('abilityHint')}</div></div>`;
 return `
-    <div class="ability-chart-wrap" data-ability-chart="${abilityId}">
+    <div class="ability-chart-wrap${ui.fit ? ' is-fit' : ''}" data-ability-chart="${abilityId}">
     <div class="ability-chart-axis" aria-hidden="true">
     <svg width="${padL + 2}" height="${H}" viewBox="0 0 ${padL + 2} ${H}">${axisTicks}</svg>
     </div>
@@ -9394,15 +9400,7 @@ return `
     <div class="ability-chart-edge" aria-hidden="true"></div>
     <div class="ability-chart-tip" data-chart-tip style="display:none"></div>
     </div>
-    <div class="ability-chart-foot">
-    <div class="ability-chart-nav">
-    <button type="button" data-chart-prev onclick="abilityChartNudge('${abilityId}',-1)" title="${gt('back')}">‹</button>
-    <span class="ability-chart-range" data-chart-range></span>
-    <button type="button" data-chart-next onclick="abilityChartNudge('${abilityId}',1)" title="${gt('forward')}">›</button>
-    <button type="button" class="ability-chart-now" onclick="abilityChartToNow('${abilityId}')">${gt('latest')}</button>
-    </div>
-    <div class="ability-chart-hint">${gt('abilityHint')}</div>
-    </div>`;
+     ${footHtml}`;
 }
 
 /* ---------- Разметка блока ---------- */
@@ -9488,10 +9486,11 @@ function renderAbilityStatsInner(abilityId, width){
     <div class="ability-seg-group">${granBtns}</div>
     <div class="ability-seg-group">${metricBtns}</div>
     <div class="ability-seg-group">${rangeBtns}</div>
-    <button type="button" class="ability-chip${ui.onlyTrained ? ' on' : ''}" onclick="toggleAbilityStatOnlyTrained('${abilityId}')">
-    <i></i>${gt('onlyTraining')}
-    </button>
-    ${deltaHtml}
+     <button type="button" class="ability-chip${ui.onlyTrained ? ' on' : ''}" onclick="toggleAbilityStatOnlyTrained('${abilityId}')">
+ <i></i>${gt('onlyTraining')}
+ </button>
+ ${chartFitButtonHtml(ui.fit, `toggleAbilityStatFit('${abilityId}')`)}
+ ${deltaHtml}
     </div>`;
 
     const chart = buckets.length
@@ -9666,7 +9665,7 @@ function bindAbilityChart(abilityId){
   });
 
   svg.addEventListener('pointerdown', e => {
-    if(e.pointerType === 'mouse' && e.button === 0){
+    if(!ui.fit && e.pointerType === 'mouse' && e.button === 0){
       ui.pan = { active:true, moved:false, x:e.clientX, scroll:sc.scrollLeft, id:e.pointerId };
       sc.classList.add('is-panning');
       try { svg.setPointerCapture(e.pointerId); } catch(err){}
@@ -12439,6 +12438,7 @@ function getTrainChartUI(id){
       range: cfg.defaultRange != null ? cfg.defaultRange : 12,
       agg: cfg.defaultAgg || 'sum',
       onlyTrained: true,
+      fit: chartFitDefault(),
       active: cfg.defaultSeries || null,
       hidden: {},
       initialized: false,
@@ -12491,6 +12491,46 @@ function trainChartSpan(fromStr, toStr, step, guard){
     i++;
   }
   return out;
+}
+
+/* Маркеры на графике: середина «плато» не получает точку —
+   значение совпадает с соседями слева и справа, линия там прямая. */
+function chartDotVisible(values, i){
+const n = values.length;
+if(n < 3 || i <= 0 || i >= n - 1) return true;
+const v  = Number(values[i]) || 0;
+const p  = Number(values[i - 1]) || 0;
+const nx = Number(values[i + 1]) || 0;
+return !(Math.abs(v - p) < 1e-6 && Math.abs(v - nx) < 1e-6);
+}
+
+/* ---------- Режим «Вписать в экран» для всех графиков ---------- */
+const CHART_FIT_KEY = 'chartsFitWidthV1';
+function chartFitDefault(){
+try{ return localStorage.getItem(CHART_FIT_KEY) === '1'; }catch(e){ return false; }
+}
+function saveChartFitDefault(on){
+try{ localStorage.setItem(CHART_FIT_KEY, on ? '1' : '0'); }catch(e){}
+}
+function chartFitText(ru, en){ return getLang() === 'ru' ? ru : en; }
+function chartFitButtonHtml(on, onclick){
+return `<button type="button" class="ability-chip ability-fit-chip${on ? ' on' : ''}" onclick="${onclick}" title="${chartFitText('Сжать график до ширины экрана — без полосы прокрутки','Squeeze the chart to screen width — no scrollbar')}"><i></i>${chartFitText('Вписать','Fit width')}</button>`;
+}
+function toggleTrainChartFit(id){
+const ui = getTrainChartUI(id);
+ui.fit = !ui.fit;
+saveChartFitDefault(ui.fit);
+ui.scrollLeft = null;
+ui.atEnd = true;
+refreshTrainChart(id);
+}
+function toggleAbilityStatFit(id){
+const ui = getAbilityStatUI(id);
+ui.fit = !ui.fit;
+saveChartFitDefault(ui.fit);
+ui.scrollLeft = null;
+ui.atEnd = true;
+refreshAbilityStats(id);
 }
 
 /* ---------- Данные ---------- */
@@ -12619,8 +12659,9 @@ function buildTrainChartHtml(id, width, data, visible){
     ? (viewW < 380 ? 22 : 27)
     : (viewW < 380 ? 40 : 48);
 
-  let plotW = Math.max(minPlot, (n - 1) * basePx);
-  plotW = Math.min(plotW, TRAIN_CHART_MAX_WIDTH - padL - padR);
+  let plotW = ui.fit
+? minPlot
+: Math.min(Math.max(minPlot, (n - 1) * basePx), TRAIN_CHART_MAX_WIDTH - padL - padR);
   const px = n > 1 ? plotW / (n - 1) : plotW;
   const W = Math.round(plotW + padL + padR);
 
@@ -12645,7 +12686,7 @@ function buildTrainChartHtml(id, width, data, visible){
     axisTicks += `<text x="${padL - 6}" y="${(y + 3.4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#8a8a8a">${trainChartNum(v)}</text>`;
   }
 
-  const stride = Math.max(1, Math.ceil(52 / Math.max(6, px)));
+  const stride = Math.max(1, Math.ceil(52 / Math.max(1, px)));
   const idxs = [];
   for(let i = 0; i < n; i += stride) idxs.push(i);
   if(n > 1 && idxs[idxs.length - 1] !== n - 1 && (n - 1 - idxs[idxs.length - 1]) >= stride * 0.5){
@@ -12664,19 +12705,21 @@ function buildTrainChartHtml(id, width, data, visible){
   }
 
   const showDots = px >= 14 && n <= 260;
-  let lines = '', dots = '';
-  const endLabels = [];
-  visible.slice().reverse().forEach(s => {
-    const isPrimary = s.key === primary.key;
-    const pts = buckets.map((b, i) => `${xAt(i).toFixed(1)},${yAt(b.values[s.key]).toFixed(1)}`).join(' ');
-    lines += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="${isPrimary ? 2.4 : 1.6}" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="${s.dash}"` : ''} opacity="${isPrimary ? 1 : .92}"/>`;
-    if(showDots){
-      buckets.forEach((b, i) => {
-        dots += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(b.values[s.key]).toFixed(1)}" r="${isPrimary ? 2.7 : 2}" fill="#1b1b1b" stroke="${s.color}" stroke-width="${isPrimary ? 1.7 : 1.3}"/>`;
-      });
-    }
-    endLabels.push({ y: yAt(buckets[n - 1].values[s.key]), color: s.color, text: s.short });
-  });
+let lines = '', dots = '';
+const endLabels = [];
+visible.slice().reverse().forEach(s => {
+const isPrimary = s.key === primary.key;
+const vals = buckets.map(b => Number(b.values[s.key]) || 0);
+const pts = buckets.map((b, i) => `${xAt(i).toFixed(1)},${yAt(vals[i]).toFixed(1)}`).join(' ');
+lines += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="${isPrimary ? 2.4 : 1.6}" stroke-linejoin="round" stroke-linecap="round"${s.dash ? ` stroke-dasharray="${s.dash}"` : ''} opacity="${isPrimary ? 1 : .92}"/>`;
+if(showDots){
+buckets.forEach((b, i) => {
+if(!chartDotVisible(vals, i)) return;
+dots += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(vals[i]).toFixed(1)}" r="${isPrimary ? 2.7 : 2}" fill="#1b1b1b" stroke="${s.color}" stroke-width="${isPrimary ? 1.7 : 1.3}"/>`;
+});
+}
+endLabels.push({ y: yAt(vals[n - 1]), color: s.color, text: s.short });
+});
 
   let endLabelsHtml = '';
   if(viewW >= 430 && visible.length <= 4 && n > 1){
@@ -12694,9 +12737,11 @@ function buildTrainChartHtml(id, width, data, visible){
   const hoverDots = visible.map(s =>
     `<circle data-tc-dot="${s.key}" cx="0" cy="0" r="4.2" fill="${s.color}" stroke="#141414" stroke-width="1.6"/>`
   ).join('');
-
+  const footHtml = ui.fit
+? `<div class="ability-chart-foot"><div class="ability-chart-nav"><span class="ability-chart-range" data-tc-range></span></div><div class="ability-chart-hint">${chartFitText('График сжат до ширины экрана — прокрутка не нужна.','Chart fits the screen width — no scrolling needed.')}</div></div>`
+: `<div class="ability-chart-foot"><div class="ability-chart-nav"><button type="button" data-tc-prev onclick="trainChartNudge('${id}',-1)" title="${gt('back')}">‹</button><span class="ability-chart-range" data-tc-range></span><button type="button" data-tc-next onclick="trainChartNudge('${id}',1)" title="${gt('forward')}">›</button><button type="button" class="ability-chart-now" onclick="trainChartToNow('${id}')">${gt('latest')}</button></div><div class="ability-chart-hint">${gt('trainHint')}</div></div>`;
   return `
-    <div class="ability-chart-wrap" data-tc-chart="${id}">
+    <div class="ability-chart-wrap${ui.fit ? ' is-fit' : ''}" data-tc-chart="${id}">
     <div class="ability-chart-axis" aria-hidden="true">
     <svg width="${padL + 2}" height="${H}" viewBox="0 0 ${padL + 2} ${H}">${axisTicks}</svg>
     </div>
@@ -12716,15 +12761,7 @@ function buildTrainChartHtml(id, width, data, visible){
     <div class="ability-chart-edge" aria-hidden="true"></div>
     <div class="ability-chart-tip" data-tc-tip style="display:none"></div>
     </div>
-    <div class="ability-chart-foot">
-    <div class="ability-chart-nav">
-    <button type="button" data-tc-prev onclick="trainChartNudge('${id}',-1)" title="${gt('back')}">‹</button>
-    <span class="ability-chart-range" data-tc-range></span>
-    <button type="button" data-tc-next onclick="trainChartNudge('${id}',1)" title="${gt('forward')}">›</button>
-    <button type="button" class="ability-chart-now" onclick="trainChartToNow('${id}')">${gt('latest')}</button>
-    </div>
-    <div class="ability-chart-hint">${gt('trainHint')}</div>
-    </div>`;
+     ${footHtml}`;
 }
 
 /* ---------- Панель ---------- */
@@ -12819,10 +12856,11 @@ function renderTrainChartPanel(id, width){
     <div class="ability-seg-group">${granBtns}</div>
     ${aggHtml}
     <div class="ability-seg-group">${rangeBtns}</div>
-    <button type="button" class="ability-chip${ui.onlyTrained ? ' on' : ''}" onclick="toggleTrainChartOnlyTrained('${id}')">
-    <i></i>${gt('onlyTraining')}
-    </button>
-    ${deltaHtml}
+     <button type="button" class="ability-chip${ui.onlyTrained ? ' on' : ''}" onclick="toggleTrainChartOnlyTrained('${id}')">
+ <i></i>${gt('onlyTraining')}
+ </button>
+ ${chartFitButtonHtml(ui.fit, `toggleTrainChartFit('${id}')`)}
+ ${deltaHtml}
     </div>`;
 
     const chart = buckets.length
@@ -12997,7 +13035,7 @@ function bindTrainChart(id){
   });
 
   svg.addEventListener('pointerdown', e => {
-    if(e.pointerType === 'mouse' && e.button === 0){
+    if(!ui.fit && e.pointerType === 'mouse' && e.button === 0){
       ui.pan = { active:true, x:e.clientX, scroll:sc.scrollLeft, id:e.pointerId };
       sc.classList.add('is-panning');
       try { svg.setPointerCapture(e.pointerId); } catch(err){}
@@ -13226,67 +13264,66 @@ unit: t('common.kg')
 }
 
 function collectExerciseChartData(exId){
-    const logs = store.logs || {};
-    const ex = EX[exId];
-    const mode = getWeightMode(exId);
-    const wMult = mode === 'one' ? 2 : 1;
-    const bwEff = getEffectiveBodyWeight(ex, exId, date);
-    const days = {};
-    let anyWeight = false;
-
-    Object.keys(logs).forEach(date => {
-    const dayLog = logs[date];
-    if(!dayLog) return;
-    let maxW = 0, bestReps = 0, ton = 0, sets = 0, e1rm = 0;
-    Object.entries(dayLog).forEach(([k, e]) => {
-    if(k.startsWith('_') || !e || !e.done || e._skipped) return;
-    if(logBaseId(k) !== exId) return;
-    (e.sets || []).forEach(s => {
-    if(!s) return;
-    const r = parseFloat(s.r) || 0;
-    if(r <= 0) return;
-    const w = Math.max(0, parseFloat(s.w) || 0);
-    sets++;
-    if(w > maxW) maxW = w;
-    if(w > 0) anyWeight = true;
-    if(r > bestReps) bestReps = r;
-    const effW = mode === 'bodyweight' ? bwEff + w : w;
-    ton += effW * r * wMult;
-    const est = typeof estimate1RM === 'function'
-    ? estimate1RM(effW, r) * wMult
-    : effW * (1 + Math.min(r, 30) / 30) * wMult;
-    if(est > e1rm) e1rm = est;
-    });
-    });
-    if(sets <= 0) return;
-    days[date] = {
-    weight: Math.round(maxW * 10) / 10,
-    e1rm: Math.round(e1rm * 10) / 10,
-    tonnage: Math.round(ton),
-    reps: bestReps,
-    sets
-    };
-    });
-
-    const series = [];
-    if(anyWeight){
-    series.push({
-    key:'weight', agg:'max', color:TRAIN_CHART_COLORS[0], dash:TRAIN_CHART_DASHES[0],
-    labelKey: mode === 'bodyweight' ? 'sMaxAdded' : 'sMaxWeight',
-    shortKey:'sWeightShort', unitKey:'uKg'
-    });
-    }
-    series.push(
-    { key:'e1rm', agg:'max', color:TRAIN_CHART_COLORS[4], dash:TRAIN_CHART_DASHES[1],
-    labelKey:'s1rm', shortKey:'s1rmShort', unitKey:'uKg' },
-    { key:'tonnage', agg:'sum', color:TRAIN_CHART_COLORS[1], dash:TRAIN_CHART_DASHES[2],
-    labelKey:'sTonnage', unitKey:'uKg' },
-    { key:'reps', agg:'max', color:TRAIN_CHART_COLORS[2], dash:TRAIN_CHART_DASHES[3],
-    labelKey:'sBestSet', shortKey:'mBestSet', unitKey:'uReps' },
-    { key:'sets', agg:'sum', color:TRAIN_CHART_COLORS[3], dash:TRAIN_CHART_DASHES[4],
-    labelKey:'sSetsPerSession', shortKey:'sSets', unitKey:'uSets' }
-    );
-    return { dates: Object.keys(days).sort(), days, series };
+const logs = store.logs || {};
+const ex = EX[exId];
+const mode = getWeightMode(exId);
+const wMult = mode === 'one' ? 2 : 1;
+const days = {};
+let anyWeight = false;
+Object.keys(logs).forEach(date => {
+const dayLog = logs[date];
+if(!dayLog) return;
+// Вес тела берём на дату тренировки, а не один раз на весь график
+const bwEff = getEffectiveBodyWeight(ex, exId, date);
+let maxW = 0, bestReps = 0, ton = 0, sets = 0, e1rm = 0;
+Object.entries(dayLog).forEach(([k, e]) => {
+if(k.startsWith('_') || !e || !e.done || e._skipped) return;
+if(logBaseId(k) !== exId) return;
+(e.sets || []).forEach(s => {
+if(!s) return;
+const r = parseFloat(s.r) || 0;
+if(r <= 0) return;
+const w = Math.max(0, parseFloat(s.w) || 0);
+sets++;
+if(w > maxW) maxW = w;
+if(w > 0) anyWeight = true;
+if(r > bestReps) bestReps = r;
+const effW = mode === 'bodyweight' ? bwEff + w : w;
+ton += effW * r * wMult;
+const est = typeof estimate1RM === 'function'
+? estimate1RM(effW, r) * wMult
+: effW * (1 + Math.min(r, 30) / 30) * wMult;
+if(est > e1rm) e1rm = est;
+});
+});
+if(sets <= 0) return;
+days[date] = {
+weight: Math.round(maxW * 10) / 10,
+e1rm: Math.round(e1rm * 10) / 10,
+tonnage: Math.round(ton),
+reps: bestReps,
+sets
+};
+});
+const series = [];
+if(anyWeight){
+series.push({
+key:'weight', agg:'max', color:TRAIN_CHART_COLORS[0], dash:TRAIN_CHART_DASHES[0],
+labelKey: mode === 'bodyweight' ? 'sMaxAdded' : 'sMaxWeight',
+shortKey:'sWeightShort', unitKey:'uKg'
+});
+}
+series.push(
+{ key:'e1rm', agg:'max', color:TRAIN_CHART_COLORS[4], dash:TRAIN_CHART_DASHES[1],
+labelKey:'s1rm', shortKey:'s1rmShort', unitKey:'uKg' },
+{ key:'tonnage', agg:'sum', color:TRAIN_CHART_COLORS[1], dash:TRAIN_CHART_DASHES[2],
+labelKey:'sTonnage', unitKey:'uKg' },
+{ key:'reps', agg:'max', color:TRAIN_CHART_COLORS[2], dash:TRAIN_CHART_DASHES[3],
+labelKey:'sBestSet', shortKey:'mBestSet', unitKey:'uReps' },
+{ key:'sets', agg:'sum', color:TRAIN_CHART_COLORS[3], dash:TRAIN_CHART_DASHES[4],
+labelKey:'sSetsPerSession', shortKey:'sSets', unitKey:'uSets' }
+);
+return { dates: Object.keys(days).sort(), days, series };
 }
 
 /* ---------- Панели для экранов ---------- */
@@ -13653,50 +13690,52 @@ function importData(){
   input.click();
 }
 function handleImportFile(ev){
-    const file=ev.target.files && ev.target.files[0];
-    if(!file)return;
-    const reader=new FileReader();
-    reader.onload=()=>{
-        try{
-            const data=JSON.parse(reader.result);
-            if(!data || typeof data !== 'object') throw new Error(t('misc.fileNotJson'));
-            if(!data.logs || typeof data.logs !== 'object') throw new Error(t('misc.noLogsField'));
-            const logsCount=Object.keys(data.logs).length;
-            const customCount=Array.isArray(data.customEx)?data.customEx.length:0;
-            if(!confirm(t('settings.importConfirm', {logs: logsCount, custom: customCount}))) return;
-            store.logs=data.logs;
-            if(Array.isArray(data.customEx)){
-                customStore.list=data.customEx;
-                syncCustomEx();
-            }
-            if(data.ownPlan){ ownPlanStore.set(data.ownPlan); }
-            if(data.planConfigured){ localStorage.setItem('planConfigured','1'); }
-            if(data.exerciseMarkers && typeof data.exerciseMarkers === 'object'){
-                localStorage.setItem('exerciseMarkers', JSON.stringify(data.exerciseMarkers));
-            }
-            if(typeof data.tournamentData === 'string' && data.tournamentData){
-    localStorage.setItem('localTournamentV1', data.tournamentData);
+const file = ev.target.files && ev.target.files[0];
+if(!file) return;
+const reader = new FileReader();
+reader.onload = () => {
+try{
+const data = JSON.parse(reader.result);
+if(!data || typeof data !== 'object') throw new Error(t('misc.fileNotJson'));
+if(!data.logs || typeof data.logs !== 'object') throw new Error(t('misc.noLogsField'));
+const logsCount = Object.keys(data.logs).length;
+const customCount = Array.isArray(data.customEx) ? data.customEx.length : 0;
+if(!confirm(t('settings.importConfirm', {logs: logsCount, custom: customCount}))) return;
+store.logs = data.logs;
+if(Array.isArray(data.customEx)){
+customStore.list = data.customEx;
+syncCustomEx();
 }
-
+if(data.ownPlan){ ownPlanStore.set(data.ownPlan); }
+if(data.planConfigured){ localStorage.setItem('planConfigured','1'); }
+if(data.exerciseMarkers && typeof data.exerciseMarkers === 'object'){
+localStorage.setItem('exerciseMarkers', JSON.stringify(data.exerciseMarkers));
+}
+if(typeof data.tournamentData === 'string' && data.tournamentData){
+localStorage.setItem('localTournamentV1', data.tournamentData);
+}
 if(typeof data.creditsData === 'string' && data.creditsData){
-    localStorage.setItem('creditsV1', data.creditsData);
+localStorage.setItem('creditsV1', data.creditsData);
 }
-            alert(t('settings.importSuccess'));
-            render();
-        } catch(err){
-            alert(t('settings.importError') + ' ' + err.message);
-        }
-    };
-    reader.readAsText(file);
-    if(typeof data.bodyWeight === 'string' && data.bodyWeight){
+if(typeof data.bodyWeight === 'string' && data.bodyWeight){
 localStorage.setItem('bodyWeight', data.bodyWeight);
 }
 if(typeof data.bodyWeightHistory === 'string' && data.bodyWeightHistory){
 localStorage.setItem(BW_HISTORY_KEY, data.bodyWeightHistory);
+}
 __bwHistCache = null;
-}
 migrateBodyWeightHistory();
+loadOnbPlanFromStore();
+syncCreditsFromLogs();
+showToast(t('settings.importSuccess'));
+render();
+} catch(err){
+alert(t('settings.importError') + ' ' + err.message);
 }
+};
+reader.readAsText(file);
+}
+
 function resetAll(){
     if(!confirm(t('settings.resetConfirm'))) return;
     if(!confirm(t('settings.resetConfirm2'))) return;
@@ -18336,6 +18375,21 @@ s.textContent = `
 @media(prefers-reduced-motion:reduce){
   .cl-changes li,#app-update-modal,#app-update-modal>div{animation:none !important;}
 }
+`;
+document.head.appendChild(s);
+})();
+(function injectChartFitStyles(){
+if(document.getElementById('chart-fit-styles')) return;
+const s = document.createElement('style');
+s.id = 'chart-fit-styles';
+s.textContent = `
+.ability-chart-wrap.is-fit .ability-chart-edge{display:none;}
+.ability-chart-wrap.is-fit .ability-chart-scroll{overflow-x:hidden;cursor:default;}
+.ability-chart-wrap.is-fit .ability-chart-scroll.is-panning{cursor:default;}
+.ability-fit-chip i{border-radius:2px;transform:rotate(45deg);}
+.ability-fit-chip:hover{border-color:#3a6a86;color:#bfe4f7;}
+.ability-fit-chip.on{color:#bfe4f7;border-color:#3a6a86;background:#1b2b35;}
+.ability-fit-chip.on i{background:#7cc0e8;box-shadow:0 0 7px #7cc0e899;}
 `;
 document.head.appendChild(s);
 })();
