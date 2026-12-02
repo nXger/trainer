@@ -10,6 +10,36 @@
 
 const CHANGELOG = [
     {
+    version: '1.5.0',
+    date: '02.12.2026',
+    changes: [
+      {
+        ru: 'Добавлено несколько новых упражнений',
+        en: 'Several new exercises have been added'
+      },
+      {
+        ru: 'Добавлены челленджи',
+        en: 'Challenges added'
+      },
+      {
+        ru: 'Обновлены графики в статистике',
+        en: 'Updated charts in statistics'
+      },
+      {
+        ru: 'Исправлены ошибки, связанные с собственным весом',
+        en: 'Fixed bugs related to your own weight'
+      },
+      {
+        ru: 'Добавлена история своего веса',
+        en: 'Added weight history'
+      },
+      {
+        ru: 'Небольшие изменения в анимации и переходах',
+        en: 'Small changes in animation and transitions'
+      }
+    ]
+  },
+    {
     version: '1.4.0',
     date: '26.11.2026',
     changes: [
