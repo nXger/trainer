@@ -206,7 +206,7 @@ const EX = {
     sets:4, reps:'10-15',
     muscles:{
       triceps:90,
-      anconeus:35
+      ecu:35
     },
     markers:['Тренажер']
   },
