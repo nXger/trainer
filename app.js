@@ -17452,152 +17452,127 @@ function getExerciseBadges(logKey, log, dateStr){
 }
 
 /* ============================================================
-   СИСТЕМНАЯ КНОПКА «НАЗАД» = НАВИГАЦИЯ ВНУТРИ ПРИЛОЖЕНИЯ
+СИСТЕМНАЯ КНОПКА «НАЗАД» = НАВИГАЦИЯ ВНУТРИ ПРИЛОЖЕНИЯ
 ============================================================ */
 let __navReady = false;
 let __navPushed = false;
-let __navExitArmed = false;
-let __navExitTimer = null;
 let __navObserver = null;
 let __navViewStack = [];
 let __navSuppressViewPush = false;
 let __navBackAnim = false;
 
-// Слои, которые «назад» закрывает первыми (сверху вниз по z-index)
 const APP_BACK_OVERLAYS = [
-['#app-update-modal',            () => dismissAppUpdateModal()],
-['.goal-detail-backdrop',        () => closeGoalCardPopup()],
-['#tournament-final-popup',      () => closeTournamentFinalPopup()],
-['#tournament-daily-popup',      () => closeTournamentDailyPopup()],
-['#tournament-achievement-detail',() => closeTournamentAchievementDetails()],
-['#developer-grant-modal',       () => closeDeveloperGrantModal()],
-['#rating-modal',                () => closeRatingModal()],
-['#move-modal',                  () => closeMoveModal()],
-['#fortune-modal',               () => closeFortunePicker()],
-['#challenges-modal',            () => closeChallengesModal()],
-['#adhoc-modal',                 () => closeAdHocPicker()],
-['#marker-modal',                () => closeMarkerModal()],
-['#changelog-modal',             () => closeChangelogModal()]
+  ['#app-update-modal',              () => dismissAppUpdateModal()],
+  ['.goal-detail-backdrop',          () => closeGoalCardPopup()],
+  ['#tournament-final-popup',        () => closeTournamentFinalPopup()],
+  ['#tournament-daily-popup',        () => closeTournamentDailyPopup()],
+  ['#tournament-achievement-detail', () => closeTournamentAchievementDetails()],
+  ['#developer-grant-modal',         () => closeDeveloperGrantModal()],
+  ['#rating-modal',                  () => closeRatingModal()],
+  ['#move-modal',                    () => closeMoveModal()],
+  ['#fortune-modal',                 () => closeFortunePicker()],
+  ['#challenges-modal',              () => closeChallengesModal()],
+  ['#adhoc-modal',                   () => closeAdHocPicker()],
+  ['#marker-modal',                  () => closeMarkerModal()],
+  ['#changelog-modal',               () => closeChangelogModal()]
 ];
 
 function navRememberView(v){
-if(!v || v === 'onboarding') return;
-if(__navViewStack[__navViewStack.length - 1] === v) return;
-__navViewStack.push(v);
-if(__navViewStack.length > 30) __navViewStack.shift();
+  if(!v || v === 'onboarding') return;
+  if(__navViewStack[__navViewStack.length - 1] === v) return;
+  __navViewStack.push(v);
+  if(__navViewStack.length > 30) __navViewStack.shift();
 }
 
-// Что сделает «назад» прямо сейчас (null — приложение на главном экране)
 function appBackAction(){
-if(document.getElementById('bw-prompt-modal')) return null;
-if(document.getElementById('tutorial-modal')) return null;
-if(typeof tutorialState !== 'undefined' && tutorialState.active) return null;
+  if(document.getElementById('bw-prompt-modal')) return null;
+  if(document.getElementById('tutorial-modal')) return null;
+  if(typeof tutorialState !== 'undefined' && tutorialState.active) return null;
 
-for(const [sel, close] of APP_BACK_OVERLAYS){
-const el = document.querySelector(sel);
-if(!el || el.classList.contains('modal-closing')) continue;
-if(sel === '#adhoc-modal' && el.style.display === 'none') continue;
-return close;
+  for(const [sel, close] of APP_BACK_OVERLAYS){
+    const el = document.querySelector(sel);
+    if(!el || el.classList.contains('modal-closing')) continue;
+    if(sel === '#adhoc-modal' && el.style.display === 'none') continue;
+    return close;
+  }
+
+  if(view === 'stats-ex'){
+    return () => { __navBackAnim = true; __navSuppressViewPush = true; setView('stats'); __navSuppressViewPush = false; };
+  }
+  if(view === 'custom'){
+    if(editingChildIdx !== null) return () => onCancelChildEdit();
+    if(onbAddingBlock)           return () => cancelAddExistingBlock();
+    if(onbAdding)                return () => onbCancelAdd();
+    if(onbEditingIdx !== null)   return () => onbCancelEdit();
+    if(blockEditPath.length)     return () => goToBreadcrumb(blockEditPath.length - 1);
+  }
+  if(view === 'onboarding' && wizardState.mode && wizardState.step > 0){
+    return () => wizardPrev();
+  }
+  if(view === 'search' && searchQuery){
+    return () => { searchQuery = ''; render(); };
+  }
+
+  if(__navViewStack.length){
+    return () => {
+      const v = __navViewStack.pop();
+      __navBackAnim = true;
+      __navSuppressViewPush = true;
+      setView(v);
+      __navSuppressViewPush = false;
+    };
+  }
+
+  // Возвращаться некуда → открываем «Тренировку»
+  if(view !== 'today' && view !== 'onboarding' && !needsOnboarding()){
+    return () => {
+      __navBackAnim = true;
+      __navSuppressViewPush = true;
+      setView('today');
+      __navSuppressViewPush = false;
+    };
+  }
+  return null;
 }
 
-if(view === 'stats-ex'){
-return () => {
-__navBackAnim = true;
-__navSuppressViewPush = true;
-setView('stats');
-__navSuppressViewPush = false;
-};
-}
-if(view === 'custom'){
-if(editingChildIdx !== null) return () => onCancelChildEdit();
-if(onbAddingBlock)           return () => cancelAddExistingBlock();
-if(onbAdding)                return () => onbCancelAdd();
-if(onbEditingIdx !== null)   return () => onbCancelEdit();
-if(blockEditPath.length)     return () => goToBreadcrumb(blockEditPath.length - 1);
-}
-if(view === 'onboarding' && wizardState.mode && wizardState.step > 0){
-return () => wizardPrev();
-}
-if(view === 'search' && searchQuery){
-return () => { searchQuery = ''; render(); };
-}
-if(__navViewStack.length){
-return () => {
-const v = __navViewStack.pop();
-__navBackAnim = true;
-__navSuppressViewPush = true;
-setView(v);
-__navSuppressViewPush = false;
-};
-}
-return null;
-}
-
-// Держим ровно одну запись истории сверху — она и перехватывает «назад»
 function navEnsureGuard(){
-if(!__navReady || __navPushed || __navExitArmed) return;
-__navPushed = true;
-try{ history.pushState({ __appBack:1 }, ''); }
-catch(e){ __navPushed = false; }
+  if(!__navReady || __navPushed) return;
+  __navPushed = true;
+  try { history.pushState({ __appBack: 1 }, ''); }
+  catch(e){ __navPushed = false; }
 }
 
 function navSyncBackEntry(){
-if(__navExitArmed){
-__navExitArmed = false;
-clearTimeout(__navExitTimer);
-}
-navEnsureGuard();
+  navEnsureGuard();
 }
 
 function onAppBackPop(){
-__navPushed = false;
-const action = appBackAction();
-if(action){
-__navExitArmed = false;
-clearTimeout(__navExitTimer);
-action();
-navEnsureGuard();
-return;
-}
-// Главный экран: первое нажатие — подсказка, второе — выход
-if(__navExitArmed){
-__navExitArmed = false;
-clearTimeout(__navExitTimer);
-return;
-}
-__navExitArmed = true;
-showToast(
-getLang() === 'ru' ? 'Нажми «назад» ещё раз, чтобы выйти' : 'Press back again to exit',
-'warn'
-);
-clearTimeout(__navExitTimer);
-__navExitTimer = setTimeout(() => {
-__navExitArmed = false;
-navEnsureGuard();
-}, 2200);
+  __navPushed = false;
+  const action = appBackAction();
+  if(action) action();
+  navEnsureGuard();
 }
 
 function initAppBackNavigation(){
-if(__navReady) return;
-__navReady = true;
-try{ history.scrollRestoration = 'manual'; }catch(e){}
-window.addEventListener('popstate', onAppBackPop);
+  if(__navReady) return;
+  __navReady = true;
+  try{ history.scrollRestoration = 'manual'; }catch(e){}
+  window.addEventListener('popstate', onAppBackPop);
 
-// После перезагрузки могли остаться внутри guard-записи — второй не создаём
-if(history.state && history.state.__appBack) __navPushed = true;
-else navEnsureGuard();
+  // Всегда создаём защитную запись, даже если состояние уже есть
+  navEnsureGuard();
 
-if(!__navObserver && typeof MutationObserver !== 'undefined'){
-__navObserver = new MutationObserver(list => {
-const relevant = list.some(m =>
-[...m.addedNodes, ...m.removedNodes].some(n =>
-n.nodeType === 1 && n.id !== 'sm-toasts'
-)
-);
-if(relevant) navSyncBackEntry();
-});
-__navObserver.observe(document.body, { childList:true });
-}
+  if(!__navObserver && typeof MutationObserver !== 'undefined'){
+    __navObserver = new MutationObserver(list => {
+      const relevant = list.some(m =>
+        [...m.addedNodes, ...m.removedNodes].some(n =>
+          n.nodeType === 1 && n.id !== 'sm-toasts'
+        )
+      );
+      if(relevant) navSyncBackEntry();
+    });
+    __navObserver.observe(document.body, { childList: true });
+  }
 }
 
 /* ---------- PWA ---------- */
