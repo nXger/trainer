@@ -1911,11 +1911,11 @@ function scheduleSummary(schedule) {
   if (schedule.type === 'even') return t('sched.even');
   if (schedule.type === 'odd') return t('sched.odd');
   if (schedule.type === 'days') {
-    const names = WEEK_ORDER.filter(d => schedule.days.includes(d)).map(d => dayShort(d));
+    const names = WEEK_ORDER.filter(d => (schedule.days || []).includes(d)).map(d => dayShort(d));
     return names.length ? names.join(', ') : t('sched.none');
   }
   if (schedule.type === 'interval') return t('sched.interval', {n: schedule.interval});
-  if (schedule.type === 'delayAfterParent') return t('sched.delay', {n: schedule.delayDays || 2});
+  if (schedule.type === 'delayAfterParent') return t('sched.delay', {n: schedule.delayDays ?? 2});
   return t('sched.none');
 }
 
@@ -1959,6 +1959,50 @@ function renderDisabledInfoHtml(dis){
   if(!dis) return '';
   return `<div class="psched" style="color:#c66;line-height:1.5"> ${t('disabled.reasonLabel')} <strong>${escapeHtml(dis.reason || t('disabled.notSpecified'))}</strong> <br> ${disabledUntilLabel(dis.until)} </div>`;
 }
+/* ---------- Расписание подблоков: единый источник правды ---------- */
+function planText(ru, en){ return getLang() === 'ru' ? ru : en; }
+
+function parseDelayDays(value, fallback){
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) ? Math.max(0, n) : fallback;
+}
+
+function clearBlockScheduleOverrides(blockId){
+  (onbPlan.blocks || []).forEach(b => {
+    (b.children || []).forEach(c => {
+      if(c.type === 'block' && c.id === blockId && c.scheduleOverride){
+        delete c.scheduleOverride;
+      }
+    });
+  });
+}
+
+function countBlockUsages(blockId, blocks){
+  return (blocks || onbPlan.blocks || []).reduce((n, b) =>
+    n + (b.children || []).filter(c => c.type === 'block' && c.id === blockId).length, 0);
+}
+
+// Миграция: переносим старый scheduleOverride в расписание самого блока.
+function migrateBlockScheduleOverrides(){
+  const own = ownPlanStore.get();
+  if(!own || !Array.isArray(own.blocks)) return;
+  const blocks = own.blocks;
+  let changed = false;
+  blocks.forEach(b => {
+    (b.children || []).forEach(c => {
+      if(c.type !== 'block' || !c.scheduleOverride) return;
+      const nested = blocks.find(x => x.id === c.id);
+      if(nested){
+        const cur = nested.schedule;
+        const hasOwn = cur && cur.type && cur.type !== 'none';
+        if(!hasOwn) nested.schedule = { ...c.scheduleOverride };
+      }
+      delete c.scheduleOverride;
+      changed = true;
+    });
+  });
+  if(changed) ownPlanStore.set(own);
+}
 
 /* ---------- Block helpers ---------- */
 function getBlockById(blocks, id){
@@ -2000,48 +2044,25 @@ function getBlockDescendantIds(blocks, blockId, visited){
    ========================================================= */
 function isChildEntryActive(childRef, date, parentBlock, parentActive, blocks) {
   let schedule;
-
   if (childRef.type === 'exercise') {
     schedule = childRef.schedule || { type: 'none' };
   } else {
     const nested = getBlockById(blocks, childRef.id);
-    schedule = childRef.scheduleOverride ||
-      (nested ? nested.schedule : { type: 'none' });
-
-    if (!schedule) {
-      schedule = { type: 'none' };
-    }
+    schedule = (nested && nested.schedule) || { type: 'none' };
   }
-
   const activeWithParent = childRef.activeWithParent !== false;
-
-  // При выборе "Активен вместе с родителем"
-  // расписание родителя имеет приоритет над delayAfterParent
   if (activeWithParent) {
     if (!parentActive) return false;
-
-    if (schedule.type === 'delayAfterParent') {
-      return true;
-    }
+    if (schedule.type === 'delayAfterParent') return true;
   }
-
-  // Если элемент независимый, сохраняем старую логику:
-  // запуск через N дней после активности родителя
   if (schedule.type === 'delayAfterParent') {
-    const delay = schedule.delayDays || 1;
-
+    const delay = parseDelayDays(schedule.delayDays, 1);
     const past = new Date(date);
     past.setDate(past.getDate() - delay);
-
     if (!parentBlock || !parentBlock.schedule) return false;
-
     return isScheduleActive(parentBlock.schedule, past);
   }
-
-  if (schedule.type === 'none') {
-    return true;
-  }
-
+  if (schedule.type === 'none') return true;
   return isScheduleActive(schedule, date);
 }
 
@@ -15349,8 +15370,9 @@ function migrateRemovedFromItems(){
 }
 
 function loadOnbPlanFromStore(){
-    migrateRemovedFromItems();
-    const own = ownPlanStore.get();
+  migrateRemovedFromItems();
+  migrateBlockScheduleOverrides();
+  const own = ownPlanStore.get();
     let items = (own && own.items) ? JSON.parse(JSON.stringify(own.items)).filter(it => EX[it.id]) : [];
     let blocks = (own && own.blocks) ? JSON.parse(JSON.stringify(own.blocks)) : [];
     if(items.length === 0 && blocks.length === 0){
@@ -15600,52 +15622,74 @@ function updateCurrentBlockSchedule() {
     const interval = parseInt(document.getElementById('blkIntervalVal').value) || 3;
     schedule = { type: 'interval', interval, startDate };
   } else if (schedType === 'delayAfterParent') {
-    const delayDays = parseInt(document.getElementById('blkDelayVal').value) || 2;
+    const delayDays = parseDelayDays(document.getElementById('blkDelayVal').value, 2);
     schedule = { type: 'delayAfterParent', delayDays, startDate };
   } else {
     schedule = { type: schedType, startDate };
   }
   block.schedule = schedule;
+  clearBlockScheduleOverrides(block.id);
   render();
 }
 
 /* ---------- Child schedule editor ---------- */
 function renderChildScheduleEditor(child, prefix, isBlock){
-    const nestedBlock = isBlock ? (onbPlan.blocks || []).find(b => b.id === child.id) : null;
-    const schedule = isBlock
-    ? (child.scheduleOverride || (nestedBlock && nestedBlock.schedule) || { type: 'none' })
+  const nestedBlock = isBlock ? (onbPlan.blocks || []).find(b => b.id === child.id) : null;
+  const schedule = isBlock
+    ? ((nestedBlock && nestedBlock.schedule) || { type: 'none' })
     : (child.schedule || { type: 'none' });
-    const activeWithParent = child.activeWithParent !== false;
-    const days = schedule.days || [];
-    const interval = schedule.interval || 3;
-    const delayDays = schedule.delayDays || 2;
-    const schedType = schedule.type || 'none';
-    const scheduleOptions = [
-        ['none', t('plan.schedNone')],
-        ['days', t('plan.schedDays')],
-        ['interval', t('plan.schedInterval')],
-        ['even', t('plan.schedEven')],
-        ['odd', t('plan.schedOdd')],
-        ['everyday', t('plan.schedEveryday')],
-        ['delayAfterParent', t('plan.schedDelay')]
-    ];
-    return `<label class="day-chk" style="margin:0 0 8px">
-     <input type="checkbox" class="${prefix}-awp" ${activeWithParent ? 'checked' : ''}>
-    ${t('plan.activeWithParent')}
-     </label>
+  const activeWithParent = child.activeWithParent !== false;
+  const days = schedule.days || [];
+  const interval = schedule.interval || 3;
+  const delayDays = schedule.delayDays ?? 2;
+  const schedType = schedule.type || 'none';
+  const startDate = schedule.startDate || fmt(todayDate());
+  const scheduleOptions = [
+    ['none', t('plan.schedNone')],
+    ['days', t('plan.schedDays')],
+    ['interval', t('plan.schedInterval')],
+    ['even', t('plan.schedEven')],
+    ['odd', t('plan.schedOdd')],
+    ['everyday', t('plan.schedEveryday')],
+    ['delayAfterParent', t('plan.schedDelay')]
+  ];
+  const sharedNote = isBlock ? `
+    <div style="font-size:11px;color:#7cc0e8;line-height:1.45;margin:0 0 8px">
+      ${planText(
+        'Расписание принадлежит самому блоку — правка здесь обновит его во всех родительских блоках.',
+        'The schedule belongs to the block itself — editing it here updates it in every parent block.'
+      )}
+    </div>` : '';
+  const startField = isBlock ? `
+    <div style="font-size:12px;color:#888;margin:8px 0 4px">${t('plan.startingFrom')}</div>
+    <input type="date" id="${prefix}-start" class="form-input" value="${startDate}">` : '';
+  return `${sharedNote}
+    <label class="day-chk" style="margin:0 0 8px">
+      <input type="checkbox" class="${prefix}-awp" ${activeWithParent ? 'checked' : ''}> ${t('plan.activeWithParent')}
+    </label>
     <div style="font-size:12px;color:#888;margin:4px 0">${t('plan.schedule')}</div>
-     <div class="form-row" style="gap:8px">
-    ${scheduleOptions.map(([val, lbl]) => `<label><input type="radio" name="${prefix}-sched" value="${val}" ${schedType === val ? 'checked' : ''} onchange="updateChildSchedUI('${prefix}','${val}')"> ${lbl}</label>`).join('')}
-     </div>
-     <div id="${prefix}-days" style="display:${schedType === 'days' ? 'block' : 'none'}">
-    ${WEEK_ORDER.map(d => `<label class="day-chk"><input type="checkbox" class="${prefix}-day" value="${d}" ${days.includes(d) ? 'checked' : ''}> ${dayShort(d)}</label>`).join('')}
-     </div>
-     <div id="${prefix}-interval" style="display:${schedType === 'interval' ? 'block' : 'none'};margin-top:6px">
-     <input type="number" class="${prefix}-interval-val" value="${interval}" min="1" placeholder="${t('sched.interval', {n: 'N'})}" style="width:100%;background:#111;border:1px solid #333;color:#e8e8e8;padding:6px 9px;border-radius:6px;font-size:13px">
-     </div>
-     <div id="${prefix}-delay" style="display:${schedType === 'delayAfterParent' ? 'block' : 'none'};margin-top:6px">
-     <input type="number" class="${prefix}-delay-val" value="${delayDays}" min="1" placeholder="${t('sched.delay', {n: 'N'})}" style="width:100%;background:#111;border:1px solid #333;color:#e8e8e8;padding:6px 9px;border-radius:6px;font-size:13px">
-     </div>`;
+    <div class="form-row" style="gap:8px">
+      ${scheduleOptions.map(([val, lbl]) => `
+        <label><input type="radio" name="${prefix}-sched" value="${val}" ${schedType === val ? 'checked' : ''}
+          onchange="updateChildSchedUI('${prefix}','${val}')"> ${lbl}</label>
+      `).join('')}
+    </div>
+    <div id="${prefix}-days" style="display:${schedType === 'days' ? 'block' : 'none'}">
+      ${WEEK_ORDER.map(d => `
+        <label class="day-chk"><input type="checkbox" class="${prefix}-day" value="${d}" ${days.includes(d) ? 'checked' : ''}> ${dayShort(d)}</label>
+      `).join('')}
+    </div>
+    <div id="${prefix}-interval" style="display:${schedType === 'interval' ? 'block' : 'none'};margin-top:6px">
+      <input type="number" class="${prefix}-interval-val" value="${interval}" min="1"
+        placeholder="${t('sched.interval', {n: 'N'})}"
+        style="width:100%;background:#111;border:1px solid #333;color:#e8e8e8;padding:6px 9px;border-radius:6px;font-size:13px">
+    </div>
+    <div id="${prefix}-delay" style="display:${schedType === 'delayAfterParent' ? 'block' : 'none'};margin-top:6px">
+      <input type="number" class="${prefix}-delay-val" value="${delayDays}" min="0"
+        placeholder="${planText('Через N дней','After N days')}"
+        style="width:100%;background:#111;border:1px solid #333;color:#e8e8e8;padding:6px 9px;border-radius:6px;font-size:13px">
+    </div>
+    ${startField}`;
 }
 
 function updateChildSchedUI(prefix, type) {
@@ -15662,7 +15706,9 @@ function readChildSchedule(prefix) {
   const type = typeEl ? typeEl.value : 'none';
   const awpEl = document.querySelector(`.${prefix}-awp`);
   const activeWithParent = awpEl ? awpEl.checked : true;
+  const startEl = document.getElementById(prefix + '-start');
   let schedule = { type };
+  if (startEl) schedule.startDate = startEl.value || fmt(todayDate());
   if (type === 'days') {
     schedule.days = [...document.querySelectorAll(`.${prefix}-day:checked`)].map(el => parseInt(el.value));
   } else if (type === 'interval') {
@@ -15670,7 +15716,7 @@ function readChildSchedule(prefix) {
     schedule.interval = parseInt(el && el.value) || 3;
   } else if (type === 'delayAfterParent') {
     const el = document.querySelector(`.${prefix}-delay-val`);
-    schedule.delayDays = parseInt(el && el.value) || 2;
+    schedule.delayDays = parseDelayDays(el && el.value, 2);
   }
   return { schedule, activeWithParent };
 }
@@ -15693,45 +15739,51 @@ function schedulesMatch(a, b){
   return true;
 }
 function onSaveChildEdit(idx){
-    const block = getCurrentBlock();
-    if (!block) return;
-    const child = block.children[idx];
-    if (!child) return;
-    const prefix = 'ce' + idx;
-    const { schedule, activeWithParent } = readChildSchedule(prefix);
-    if (!saveDisableState(child, prefix)) return;
-    // Сохраняем количество подходов
-    if(child.type === 'exercise'){
-        const setsEl = document.getElementById(prefix + 'Sets');
-        if(setsEl){
-            const raw = setsEl.value.trim();
-            if(raw === ''){
-                delete child.sets;
-            } else {
-                const val = parseInt(raw, 10);
-                if(Number.isFinite(val) && val >= 1 && val <= 20){
-                    child.sets = val;
-                } else {
-                    alert(t('plan.setsRange'));
-                    return;
-                }
-            }
-        }
-    }
-    child.activeWithParent = activeWithParent;
-    if (child.type === 'exercise') {
-        child.schedule = schedule;
-    } else {
-        const nested = (onbPlan.blocks || []).find(b => b.id === child.id);
-        const nestedSched = nested ? nested.schedule : null;
-        if(schedule.type === 'none' || schedulesMatch(schedule, nestedSched)){
-            child.scheduleOverride = null; // используем расписание самого подблока
+  const block = getCurrentBlock();
+  if (!block) return;
+  const child = block.children[idx];
+  if (!child) return;
+  const prefix = 'ce' + idx;
+  const { schedule, activeWithParent } = readChildSchedule(prefix);
+  if (!saveDisableState(child, prefix)) return;
+
+  if(child.type === 'exercise'){
+    const setsEl = document.getElementById(prefix + 'Sets');
+    if(setsEl){
+      const raw = setsEl.value.trim();
+      if(raw === ''){
+        delete child.sets;
+      } else {
+        const val = parseInt(raw, 10);
+        if(Number.isFinite(val) && val >= 1 && val <= 20){
+          child.sets = val;
         } else {
-            child.scheduleOverride = schedule;
+          alert(t('plan.setsRange'));
+          return;
         }
+      }
     }
-    editingChildIdx = null;
-    render();
+  }
+
+  child.activeWithParent = activeWithParent;
+
+  if (child.type === 'exercise') {
+    child.schedule = schedule;
+  } else {
+    const nested = (onbPlan.blocks || []).find(b => b.id === child.id);
+    if (nested) {
+      if (schedule.type === 'delayAfterParent' && isTopLevelBlockLocal(nested.id)) {
+        nested.schedule = { type: 'none', startDate: schedule.startDate };
+      } else {
+        nested.schedule = schedule;
+      }
+    }
+    delete child.scheduleOverride;
+    clearBlockScheduleOverrides(child.id);
+  }
+
+  editingChildIdx = null;
+  render();
 }
 function renderDisableSection(prefix, item, isBlock){
     const currentDis = isCurrentlyDisabled(item);
@@ -16167,32 +16219,42 @@ function startMoveChild(childIdx){
 }
 
 function renderMoveModal(){
-    if(!moveState) return;
-    const old = document.getElementById('move-modal');
-    if(old) old.remove();
-
-    const targets = [{ id:'top', name: t('plan.moveToTop') }];
-    (onbPlan.blocks || []).forEach(b => {
+  if(!moveState) return;
+  const old = document.getElementById('move-modal');
+  if(old) old.remove();
+  const allBlocks = onbPlan.blocks || [];
+  let movingBlockId = null;
+  if(moveState.fromType === 'child'){
+    const src = allBlocks.find(b => b.id === moveState.fromBlockId);
+    const c = src && (src.children || [])[moveState.fromIdx];
+    if(c && c.type === 'block') movingBlockId = c.id;
+  }
+  const forbidden = movingBlockId
+    ? new Set(getBlockDescendantIds(allBlocks, movingBlockId))
+    : new Set();
+  const targets = [{ id:'top', name: t('plan.moveToTop') }];
+  allBlocks.forEach(b => {
+    if(forbidden.has(b.id)) return;
+    if(moveState.fromType === 'child' && b.id === moveState.fromBlockId) return;
     targets.push({ id: b.id, name: '📦 ' + b.name });
-    });
-
-    document.body.insertAdjacentHTML('beforeend', `
+  });
+  document.body.insertAdjacentHTML('beforeend', `
     <div id="move-modal" onclick="if(event.target===this)closeMoveModal()"
-    style="position:fixed;inset:0;z-index:1050;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box">
-    <div onclick="event.stopPropagation()"
-    style="width:100%;max-width:420px;max-height:80vh;overflow-y:auto;padding:16px;border:1px solid #444;border-radius:14px;background:#1b1b1b;color:#eee">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-    <strong style="font-size:15px">${t('plan.moveTo')}</strong>
-    <button onclick="closeMoveModal()"
-    style="border:0;background:transparent;color:#999;font-size:22px;line-height:1;cursor:pointer">×</button>
-    </div>
-    ${targets.map(tgt => `
-    <button onclick="doMove('${tgt.id}')"
-    style="display:block;width:100%;text-align:left;padding:10px;margin-bottom:6px;background:#141414;border:1px solid #262626;border-radius:8px;color:#ddd;font-size:13px;font-family:inherit;cursor:pointer">
-    ${escapeHtml(tgt.name)}
-    </button>`).join('')}
-    <button class="mini-btn" style="width:100%;margin-top:6px" onclick="closeMoveModal()">${t('common.cancel')}</button>
-    </div>
+      style="position:fixed;inset:0;z-index:1050;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box">
+      <div onclick="event.stopPropagation()"
+        style="width:100%;max-width:420px;max-height:80vh;overflow-y:auto;padding:16px;border:1px solid #444;border-radius:14px;background:#1b1b1b;color:#eee">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <strong style="font-size:15px">${t('plan.moveTo')}</strong>
+          <button onclick="closeMoveModal()"
+            style="border:0;background:transparent;color:#999;font-size:22px;line-height:1;cursor:pointer">×</button>
+        </div>
+        ${targets.map(tgt => `
+          <button onclick="doMove('${tgt.id}')"
+            style="display:block;width:100%;text-align:left;padding:10px;margin-bottom:6px;background:#141414;border:1px solid #262626;border-radius:8px;color:#ddd;font-size:13px;font-family:inherit;cursor:pointer">
+            ${escapeHtml(tgt.name)}
+          </button>`).join('')}
+        <button class="mini-btn" style="width:100%;margin-top:6px" onclick="closeMoveModal()">${t('common.cancel')}</button>
+      </div>
     </div>`);
 }
 
@@ -16204,55 +16266,75 @@ animateModalClose(m);
 
 function doMove(targetId){
   if(!moveState) return;
+  const allBlocks = onbPlan.blocks || [];
+  const src = moveState.fromType === 'child'
+    ? allBlocks.find(b => b.id === moveState.fromBlockId)
+    : null;
+  const child = moveState.fromType === 'item'
+    ? onbPlan.items[moveState.fromIdx]
+    : (src && (src.children || [])[moveState.fromIdx]);
+  if(!child){ closeMoveModal(); return; }
 
-  // 1. Забираем элемент из источника
-  let child = null;
-  if(moveState.fromType === 'item'){
-    child = onbPlan.items[moveState.fromIdx];
-    if(!child){ closeMoveModal(); return; }
-    onbPlan.items.splice(moveState.fromIdx, 1);
-  } else {
-    const src = (onbPlan.blocks || []).find(b => b.id === moveState.fromBlockId);
-    if(!src){ closeMoveModal(); return; }
-    child = (src.children || [])[moveState.fromIdx];
-    if(!child){ closeMoveModal(); return; }
-    src.children.splice(moveState.fromIdx, 1);
-  }
-
-  // 2. Кладём в цель
   if(targetId === 'top'){
-    if(child.type !== 'exercise'){
+    if(moveState.fromType !== 'item'){
       alert(t('plan.noBlockMove'));
       closeMoveModal();
       return;
     }
-    const item = { id: child.id, schedule: child.schedule || { type: 'none' }, disabled: child.disabled || null };
-    if(child.sets) item.sets = child.sets;
-    onbPlan.items.push(item);
-   } else {
-    const target = (onbPlan.blocks || []).find(b => b.id === targetId);
+  } else {
+    const target = allBlocks.find(b => b.id === targetId);
     if(!target){ closeMoveModal(); return; }
     if(moveState.fromType === 'child' && moveState.fromBlockId === targetId){
       alert(t('plan.alreadyHere'));
       closeMoveModal();
       return;
     }
-    target.children = target.children || [];
-    if(target.children.some(c => c.type === 'exercise' && c.id === child.id)){
-      alert(t('plan.dupInTarget'));
-      closeMoveModal();
-      return;
+    if(moveState.fromType === 'child' && child.type === 'block'){
+      if(getBlockDescendantIds(allBlocks, child.id).includes(targetId)){
+        alert(planText('Нельзя вложить блок в самого себя или в свой подблок.','A block cannot be nested into itself or its own sub-block.'));
+        closeMoveModal();
+        return;
+      }
+    } else {
+      const exId = child.id;
+      if((target.children || []).some(c => c.type === 'exercise' && c.id === exId)){
+        alert(t('plan.dupInTarget'));
+        closeMoveModal();
+        return;
+      }
     }
-    if(child.type === 'exercise'){
+  }
+
+  if(moveState.fromType === 'item') onbPlan.items.splice(moveState.fromIdx, 1);
+  else src.children.splice(moveState.fromIdx, 1);
+
+  if(targetId === 'top'){
+    const item = { id: child.id, schedule: child.schedule || { type: 'none' }, disabled: child.disabled || null };
+    if(child.sets) item.sets = child.sets;
+    onbPlan.items.push(item);
+  } else {
+    const target = allBlocks.find(b => b.id === targetId);
+    target.children = target.children || [];
+    if(moveState.fromType === 'child' && child.type === 'block'){
+      target.children.push({
+        type: 'block',
+        id: child.id,
+        activeWithParent: child.activeWithParent !== false
+      });
+    } else if(moveState.fromType === 'child'){
       target.children.push(child);
     } else {
-      const newChild = { type: 'exercise', id: child.id, activeWithParent: true, schedule: child.schedule || { type: 'none' } };
+      const newChild = {
+        type: 'exercise',
+        id: child.id,
+        activeWithParent: true,
+        schedule: child.schedule || { type: 'none' }
+      };
       if(child.sets) newChild.sets = child.sets;
       if(child.disabled) newChild.disabled = child.disabled;
       target.children.push(newChild);
     }
   }
-
   closeMoveModal();
   render();
 }
@@ -16706,10 +16788,18 @@ function renderBlockSettings(block){
   if (schedType === 'delayAfterParent' && isTop) schedType = 'none';
   const days = sched.days || [];
   const interval = sched.interval || 3;
-  const delayDays = sched.delayDays || 2;
+  const delayDays = sched.delayDays ?? 2;
   const startDate = sched.startDate || fmt(todayDate());
-
+  const usages = countBlockUsages(block.id);
+  const sharedNote = usages > 0 ? `
+    <div style="font-size:11px;color:#7cc0e8;line-height:1.45;margin:0 0 8px">
+      ${planText(
+        `Расписание общее для всех вложений блока (используется: ${usages}). Правки сразу видны в родительских блоках.`,
+        `This schedule is shared by every nesting of the block (used: ${usages}). Edits appear in parent blocks immediately.`
+      )}
+    </div>` : '';
   return `<div class="ex" style="border-color:#3a5a3a;background:#152515;margin-bottom:10px">
+    ${sharedNote}
     <div style="font-size:12px;color:#888;margin-bottom:4px">${t('plan.blockName')}</div>
     <input type="text" id="blkName" class="form-input" value="${escapeHtml(block.name)}" oninput="renameCurrentBlock(this.value)">
     <div id="blkNameWarn" class="warn-text" style="display:none">${t('plan.blockNameWarn')}</div>
@@ -16730,7 +16820,7 @@ function renderBlockSettings(block){
       <input type="number" id="blkIntervalVal" class="form-input" value="${interval}" min="1" onchange="updateCurrentBlockSchedule()">
     </div>
     ${isTop ? '' : `<div id="blkDelay" style="display:${schedType==='delayAfterParent'?'block':'none'}">
-      <input type="number" id="blkDelayVal" class="form-input" value="${delayDays}" min="1" onchange="updateCurrentBlockSchedule()" placeholder="N ${t('common.setsShort')}">
+      <input type="number" id="blkDelayVal" class="form-input" value="${delayDays}" min="0" onchange="updateCurrentBlockSchedule()" placeholder="${planText('Через N дней','After N days')}">
     </div>`}
     <div style="font-size:12px;color:#888;margin:6px 0 4px">${t('plan.startingFrom')}</div>
     <input type="date" id="blkStart" class="form-input" value="${startDate}" onchange="updateCurrentBlockSchedule()">
@@ -16746,19 +16836,19 @@ function renderBlockSettings(block){
 }
 
 function renderBlockChildren(block){
-    const children = block.children || [];
-    if(!children.length){
+  const children = block.children || [];
+  if(!children.length){
     return `<div class="ex" style="color:#777;font-size:13px">${t('plan.blockEmpty')}</div>`;
-    }
-    let html = '';
-    const seen = {};
-    children.forEach((child, idx) => {
+  }
+  let html = '';
+  const seen = {};
+  children.forEach((child, idx) => {
     const key = child.type + ':' + child.id;
     seen[key] = (seen[key] || 0) + 1;
     const flipKey = `child:${key}:${seen[key]}`;
     if (editingChildIdx === idx) {
-    html += renderChildEditForm(child, idx);
-    return;
+      html += renderChildEditForm(child, idx);
+      return;
     }
     if (child.type === 'exercise' && EX[child.id]) {
       const ex = EX[child.id];
@@ -16766,59 +16856,58 @@ function renderBlockChildren(block){
       const awp = child.activeWithParent !== false;
       let schedLabel = scheduleSummary(child.schedule);
       if (awp && (schedType === 'none' || schedType === 'delayAfterParent')) {
-    schedLabel = t('plan.asParent');
-    } else if (schedType === 'none') {
-    schedLabel = t('plan.everyDay');
-    }
+        schedLabel = t('plan.asParent');
+      } else if (schedType === 'none') {
+        schedLabel = t('plan.everyDay');
+      }
       const defaultSets = ex.sets || 4;
       const effectiveSets = (Number.isFinite(child.sets) && child.sets > 0) ? child.sets : defaultSets;
-        const setsInfo = ex.app ? t('train.byApp') : `${effectiveSets} ${t('common.setsShort')}`;
+      const setsInfo = ex.app ? t('train.byApp') : `${effectiveSets} ${t('common.setsShort')}`;
       const dis = isCurrentlyDisabled(child);
       const badge = dis ? `<span class="pbadge">${t('plan.disabled')}</span>` : '';
-            html += `<div class="plan-item ${dis ? 'disabled' : ''}" data-flip-key="${flipKey}">
-    <div style="flex:1;min-width:0">
-      <div class="pname">${escapeHtml(getExerciseName(child.id))}${badge}</div>
-      <div class="psched">${awp ? '' : t('plan.independently') + ' · '}${schedLabel} · ${setsInfo}</div>
-      ${renderMarkerChipsOnly(child.id)} ${renderDisabledInfoHtml(dis)}
-    </div>
-    <button class="pdel" onclick="startMoveChild(${idx})" title="${t('plan.move')}">⇄</button>
-    <button class="pdel" onclick="moveChild(${idx},-1)" ${idx===0?'disabled style="opacity:0.3"':''} title="${t('plan.moveUp')}">↑</button>
-    <button class="pdel" onclick="moveChild(${idx},1)" ${idx===children.length-1?'disabled style="opacity:0.3"':''} title="${t('plan.moveDown')}">↓</button>
-    <button class="pdel" style="color:#6ab0ff" onclick="onEditChild(${idx})" title="${t('plan.settings')}">✎</button>
-    <button class="pdel" onclick="removeChildAt(${idx})" title="${t('plan.delete')}">✕</button>
-    </div>`;
+      html += `<div class="plan-item ${dis ? 'disabled' : ''}" data-flip-key="${flipKey}">
+        <div style="flex:1;min-width:0">
+          <div class="pname">${escapeHtml(getExerciseName(child.id))}${badge}</div>
+          <div class="psched">${awp ? '' : t('plan.independently') + ' · '}${schedLabel} · ${setsInfo}</div>
+          ${renderMarkerChipsOnly(child.id)}
+          ${renderDisabledInfoHtml(dis)}
+        </div>
+        <button class="pdel" onclick="startMoveChild(${idx})" title="${t('plan.move')}">⇄</button>
+        <button class="pdel" onclick="moveChild(${idx},-1)" ${idx===0?'disabled style="opacity:0.3"':''} title="${t('plan.moveUp')}">↑</button>
+        <button class="pdel" onclick="moveChild(${idx},1)" ${idx===children.length-1?'disabled style="opacity:0.3"':''} title="${t('plan.moveDown')}">↓</button>
+        <button class="pdel" style="color:#6ab0ff" onclick="onEditChild(${idx})" title="${t('plan.settings')}">✎</button>
+        <button class="pdel" onclick="removeChildAt(${idx})" title="${t('plan.delete')}">✕</button>
+      </div>`;
     } else if (child.type === 'block') {
       const nested = (onbPlan.blocks || []).find(b => b.id === child.id);
       if (!nested) return;
       const awp = child.activeWithParent !== false;
       const exCount = getBlockExercises(nested, onbPlan.blocks || []).length;
-      const sched = child.scheduleOverride || nested.schedule;
+      const sched = nested.schedule || { type: 'none' };
       let schedLabel = scheduleSummary(sched);
       if (awp && (!sched.type || sched.type === 'none' || sched.type === 'delayAfterParent')) {
-    schedLabel = t('plan.byParentSched');
-    } else if (!sched.type || sched.type === 'none') {
-    schedLabel = t('plan.everyDay');
-    }
-      const dis =
-    isCurrentlyDisabled(child) ||
-    isCurrentlyDisabled(nested);
+        schedLabel = t('plan.byParentSched');
+      } else if (!sched.type || sched.type === 'none') {
+        schedLabel = t('plan.everyDay');
+      }
+      const dis = isCurrentlyDisabled(child) || isCurrentlyDisabled(nested);
       const badge = dis ? `<span class="pbadge">${t('plan.disabled')}</span>` : '';
-            html += `<div class="plan-item ${dis ? 'disabled' : ''}" data-flip-key="${flipKey}">
-    <div style="flex:1;min-width:0">
-      <div class="pname">📦 ${escapeHtml(nested.name)}${badge}</div>
-      <div class="psched">${awp ? t('plan.withParent') : t('plan.independently')} · ${schedLabel} · ${exCount} ${plural(exCount, 'exercise')}</div>
-      ${renderDisabledInfoHtml(dis)}
-    </div>
-    <button class="pdel" onclick="startMoveChild(${idx})" title="${t('plan.move')}">⇄</button>
-    <button class="pdel" onclick="moveChild(${idx},-1)" ${idx===0?'disabled style="opacity:0.3"':''} title="${t('plan.moveUp')}">↑</button>
-    <button class="pdel" onclick="moveChild(${idx},1)" ${idx===children.length-1?'disabled style="opacity:0.3"':''} title="${t('plan.moveDown')}">↓</button>
-    <button class="pdel" style="color:#6ab0ff" onclick="onEditChild(${idx})" title="${t('plan.settings')}">✎</button>
-    <button class="pdel" style="color:#6ab0ff" onclick="enterBlock('${nested.id}')" title="${t('plan.open')}">↗</button>
-    <button class="pdel" onclick="removeChildAt(${idx})" title="${t('plan.delete')}">✕</button>
-    </div>`;
+      html += `<div class="plan-item ${dis ? 'disabled' : ''}" data-flip-key="${flipKey}">
+        <div style="flex:1;min-width:0">
+          <div class="pname">📦 ${escapeHtml(nested.name)}${badge}</div>
+          <div class="psched">${awp ? t('plan.withParent') : t('plan.independently')} · ${schedLabel} · ${exCount} ${plural(exCount, 'exercise')}</div>
+          ${renderDisabledInfoHtml(dis)}
+        </div>
+        <button class="pdel" onclick="startMoveChild(${idx})" title="${t('plan.move')}">⇄</button>
+        <button class="pdel" onclick="moveChild(${idx},-1)" ${idx===0?'disabled style="opacity:0.3"':''} title="${t('plan.moveUp')}">↑</button>
+        <button class="pdel" onclick="moveChild(${idx},1)" ${idx===children.length-1?'disabled style="opacity:0.3"':''} title="${t('plan.moveDown')}">↓</button>
+        <button class="pdel" style="color:#6ab0ff" onclick="onEditChild(${idx})" title="${t('plan.settings')}">✎</button>
+        <button class="pdel" style="color:#6ab0ff" onclick="enterBlock('${nested.id}')" title="${t('plan.open')}">↗</button>
+        <button class="pdel" onclick="removeChildAt(${idx})" title="${t('plan.delete')}">✕</button>
+      </div>`;
     }
-    });
-    return html;
+  });
+  return html;
 }
 
 function renderAddExistingBlockList(){
@@ -17181,36 +17270,27 @@ function generateAutoPlan(){
   
   const newBlocks = [rootBlock];
   
-   daysExercises.forEach((exList, i) => {
+  daysExercises.forEach((exList, i) => {
     if(exList.length === 0) return;
     const subBlockId = 'b' + Date.now().toString(36) + i;
     const dayName = t('plan.trainingN', {n: i+1, day: dayShort(sortedDays[i % sortedDays.length])});
-    
     const children = exList.map(exId => ({
       type: 'exercise',
       id: exId,
       activeWithParent: false,
       schedule: { type: 'none' }
     }));
-    
     newBlocks.push({
       id: subBlockId,
       name: dayName,
-      schedule: { type: 'none' },
+      schedule: { type: 'delayAfterParent', delayDays: offsets[i], startDate: startDate },
       disabled: null,
       children: children
     });
-    
-    // Привязываем к корневому блоку с правильной задержкой
     rootBlock.children.push({
       type: 'block',
       id: subBlockId,
-      activeWithParent: false,
-      scheduleOverride: { 
-        type: 'delayAfterParent', 
-        delayDays: offsets[i],
-        startDate: startDate
-      }
+      activeWithParent: false
     });
   });
 
@@ -17722,10 +17802,9 @@ setTimeout(() => advanceTutorial(), delay);
 
 // Проверяем, восстанавливаем ли состояние после смены языка
 const restoredAfterLangChange = restoreLanguageState();
-
 syncCustomEx();
-
 migrateBodyWeightHistory();
+migrateBlockScheduleOverrides();
 initAppBackNavigation();
 if (restoredAfterLangChange && tutorialState.active) {
 
