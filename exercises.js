@@ -21,6 +21,9 @@ const EX = {
   leg_curl_machine: { name:'Сгибание ног лежа в тренажере', sets:4, reps:'12-15',
     muscles:{hamstrings:90,calves:8},
     markers:['Тренажер','Волейбол'] },
+      leg_extension_machine: { name:'Разгибание ног в тренажере', sets:4, reps:'12-15',
+    muscles:{quads:90},
+    markers:['Тренажер','Волейбол'] },
 
   leg_curl_band: { name:'Сгибание ноги с резинкой лежа', sets:4, reps:'12-15',
     muscles:{hamstrings:82,calves:8},
@@ -794,6 +797,7 @@ const WEIGHT_MODES = {
   // 'total' — снаряд / стек / блин / резинка / прочее (×1)
   // ============================================================
   // Тренажёры / блоки
+    leg_extension_machine: 'total',
   leg_curl_machine: 'total',
   leg_adduction_machine: 'total',
   leg_abduction_machine: 'total',
@@ -902,6 +906,7 @@ const EXERCISE_NAMES_I18N = {
   bulgarian_split:                        { ru: 'Болгарский сплит-присед',                                en: 'Bulgarian Split Squat' },
   romanian_deadlift:                      { ru: 'Румынская тяга',                                         en: 'Romanian Deadlift' },
   leg_curl_machine:                       { ru: 'Сгибание ног лежа в тренажере',                          en: 'Lying Leg Curl Machine' },
+    leg_extension_machine:                  { ru: 'Разгибание ног в тренажере',                            en: 'Leg Extension Machine' },
   leg_curl_band:                          { ru: 'Сгибание ноги с резинкой лежа',                          en: 'Lying Leg Curl with Band' },
   glute_bridge_weighted:                  { ru: 'Ягодичный мост со штангой/гантелью',                     en: 'Weighted Glute Bridge (Barbell/Dumbbell)' },
   glute_bridge_hold:                      { ru: 'Ягодичный мост с удержанием (тазовое дно)',              en: 'Glute Bridge Hold (Pelvic Floor)' },
