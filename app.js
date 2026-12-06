@@ -683,19 +683,30 @@ function findBlockChild(exId, blocks){
   return null;
 }
 
-function getExSets(exId){
-  const own = ownPlanStore.get();
-  if(own && own.enabled){
-    // 1. Standalone-упражнение в плане
-    const item = (own.items || []).find(it => it.id === exId);
-    if(item && Number.isFinite(item.sets) && item.sets > 0) return item.sets;
+function getExSets(exId, logKey, dateStr){
+// Конкретный экземпляр в плане на дату — у каждого вхождения свои подходы.
+// '*' — добавленное вручную (adhoc), для него оставляем старую логику.
+if(logKey && dateStr && !logKey.includes('*')){
+const map = getPlanSetsMap(dateStr);
+const n = map[logKey];
+if(Number.isFinite(n) && n > 0) return n;
+return EX[exId]?.sets || 4;
+}
+const own = ownPlanStore.get();
+if(own && own.enabled){
+const item = (own.items || []).find(it => it.id === exId);
+if(item && Number.isFinite(item.sets) && item.sets > 0) return item.sets;
+const child = findBlockChild(exId, own.blocks || []);
+if(child && Number.isFinite(child.sets) && child.sets > 0) return child.sets;
+}
+return EX[exId]?.sets || 4;
+}
 
-    // 2. Упражнение внутри блока (в т.ч. вложенного) — берём его override
-    const child = findBlockChild(exId, own.blocks || []);
-    if(child && Number.isFinite(child.sets) && child.sets > 0) return child.sets;
-  }
-  // 3. Дефолт из exercises.js
-  return EX[exId]?.sets || 4;
+function getPlanSetsMap(dateStr){
+if(!__planSetsCache[dateStr]){
+getPlan(new Date(dateStr+'T00:00:00')); // заполнит кэш
+}
+return __planSetsCache[dateStr] || {};
 }
 
 function getLoadColor(load){
@@ -1157,9 +1168,10 @@ return { loads, days, dailyDeltas };
 
 
 
+let __planSetsCache={};
 const store={
-  get logs(){return JSON.parse(localStorage.getItem('logs')||'{}')},
-  set logs(v){localStorage.setItem('logs',JSON.stringify(v))},
+get logs(){return JSON.parse(localStorage.getItem('logs')||'{}')},
+set logs(v){localStorage.setItem('logs',JSON.stringify(v));__planSetsCache={};},
 };
 const customStore={
   get list(){return JSON.parse(localStorage.getItem('customEx')||'[]')},
@@ -1167,7 +1179,7 @@ const customStore={
 };
 const ownPlanStore={
   get(){try{return JSON.parse(localStorage.getItem('ownPlan')||'null')}catch(e){return null}},
-  set(v){localStorage.setItem('ownPlan',JSON.stringify(v))},
+  set(v){localStorage.setItem('ownPlan',JSON.stringify(v));__planSetsCache={};},
 };
 
 /* ---------- Rating styles ---------- */
@@ -2096,7 +2108,7 @@ function processBlockTree(block, date, blocks, visited, ancestorDisabled, disabl
         if (childDisabled) {
           node.cancelled.push({ id: child.id, reason: childReason || 'disabled', blockName: block.name });
         } else {
-          node.items.push({ type: 'exercise', id: child.id });
+          node.items.push({ type: 'exercise', id: child.id, sets: child.sets });
           node.flatExercises.push(child.id);
           node.exCount++;
         }
@@ -2146,6 +2158,10 @@ function getPlan(date){
     counts[exId] = (counts[exId] || 0) + 1;
     return counts[exId] === 1 ? exId : exId + '~' + counts[exId];
   };
+  const setsByKey = {};
+const noteSets = (logKey, sets) => {
+if(Number.isFinite(sets) && sets > 0) setsByKey[logKey] = sets;
+};
 
   if(own && own.enabled){
     const allBlocks = own.blocks || [];
@@ -2159,7 +2175,8 @@ function getPlan(date){
         cancelledSeen.add(item.id);
       } else {
         const logKey = assignKey(item.id);
-        main.push(logKey);
+noteSets(logKey, item.sets);
+main.push(logKey);
         seen.add(item.id);
         groups.push({ type: 'exercise', id: item.id, logKey });
       }
@@ -2192,7 +2209,8 @@ function getPlan(date){
             if (it.type === 'exercise') {
               if (EX[it.id]) {
                 const logKey = assignKey(it.id);
-                newItems.push({ ...it, logKey });
+noteSets(logKey, it.sets);
+newItems.push({ ...it, logKey });
               }
             } else if (it.type === 'block') {
               if (skippedBlocks[it.node.blockId]) {
@@ -2253,7 +2271,8 @@ function getPlan(date){
     groups.push({ type: 'adhoc', id, logKey: id });
   });
 
-  return { info: [], main, groups, cancelled, after: [] };
+  __planSetsCache[dateStr] = setsByKey;
+return { info: [], main, groups, cancelled, after: [] };
 }
 
 function isCustomActive(c, date){
@@ -2367,7 +2386,7 @@ function getDaySteadyCount(dateStr){
     if(k.startsWith('_')||!e||!e.done) return;
     const ex = EX[logBaseId(k)];
     if(!ex||ex.app) return;
-    if(checkSteadyAllSets(logBaseId(k), e, dateStr)) count++;
+    if(checkSteadyAllSets(logBaseId(k), e, dateStr, k)) count++;
   });
   return count;
 }
@@ -2384,6 +2403,22 @@ function getDayPRCounts(dateStr){
     if(repsPR)reps++;
   });
   return {weight,reps};
+}
+function getDayPRDetails(dateStr){
+  const dayLog = store.logs[dateStr] || {};
+  const rows = [];
+  Object.entries(dayLog).forEach(([k, e]) => {
+    if(k.startsWith('_') || !e || !e.done || e._skipped) return;
+    const exId = logBaseId(k);
+    const ex = EX[exId];
+    if(!ex || ex.app) return;
+    const {weightPR, repsPR} = checkPRs(exId, e, dateStr);
+    const steady = checkSteadyAllSets(exId, e, dateStr, k);
+    if(weightPR || repsPR || steady){
+      rows.push({ exId, weightPR, repsPR, steady });
+    }
+  });
+  return rows;
 }
 function getPRBadgesHtml(exId, log, dateStr){
   if(!log) return '';
@@ -2418,11 +2453,11 @@ function getTargetReps(exId,dateStr){
   }
   return 15;
 }
-function checkSteadyAllSets(exId,log,dateStr){
-  const ex=EX[exId];
-  if(!ex||ex.app)return null;
-  const plannedSets = (log && Number.isFinite(log._customSets) && log._customSets > 0)
-    ? log._customSets : getExSets(exId);
+function checkSteadyAllSets(exId,log,dateStr,logKey){
+const ex=EX[exId];
+if(!ex||ex.app)return null;
+const plannedSets = (log && Number.isFinite(log._customSets) && log._customSets > 0)
+? log._customSets : getExSets(exId, logKey, dateStr);
   const filled=(log?.sets||[]).filter(s=>s&&parseFloat(s.r)>0);
   if(filled.length<plannedSets||filled.length<2)return null;
   const w0=parseFloat(filled[0].w)||0;
@@ -2510,7 +2545,7 @@ const setHtml = (node, html) => { if(node && node.innerHTML !== html) node.inner
 setHtml(el.querySelector('[data-progress]'), computeProgressHtml(exId, log, dateStr));
 const prHtml = getPRBadgesHtml(exId, log, dateStr);
 setHtml(el.querySelector('[data-pr]'), prHtml ? `<div class="pr-row">${prHtml}</div>` : '');
-const steady = checkSteadyAllSets(exId, log, dateStr);
+const steady = checkSteadyAllSets(exId, log, dateStr, logKey);
 setHtml(el.querySelector('[data-steady]'), steady ? `<div class="pr-row"><span class="pr-badge pr-max" title="${t('train.allSame')}">🎯 ${steady.count}×${steady.r}</span></div>` : '');
 }
 
@@ -10308,7 +10343,7 @@ const musStr = muscleSummary(ex.muscles);
 const musclesHtml = musStr ? `<div class="ex-last" style="color:#7a7a7a">${escapeHtml(musStr)}</div>` : '';
 const markersHtml = renderMarkerChipsOnly(exId);
 const indentStyle = depth > 0 ? `margin-left:${depth * 16}px;` : '';
-const sets = (log && Number.isFinite(log._customSets) && log._customSets > 0) ? log._customSets : getExSets(exId);
+const sets = (log && Number.isFinite(log._customSets) && log._customSets > 0) ? log._customSets : getExSets(exId, logKey, dateStr);
 const skipBtn = isSkipped
 ? `<button class="mini-btn" style="padding:2px 7px;font-size:11px;background:#2a4a2a;border-color:#3a6a3a;color:#9f9" onclick="event.stopPropagation();unskipExerciseToday('${logKey}')" title="${t('train.return')}">↺</button>`
 : `<button class="mini-btn" style="padding:2px 7px;font-size:11px;background:transparent;border-color:#444;color:#888" onclick="event.stopPropagation();skipExerciseToday('${logKey}')" title="${t('train.skipEx', {name: ex.name})}">⊘</button>`;
@@ -10332,7 +10367,7 @@ rows += `<div class="set-row"> <span class="set-num">${i+1}</span> <input class=
 const setsCtrl = `<div style="display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:12px;color:#888"> <button class="mini-btn" style="padding:1px 8px;font-size:14px;line-height:1;min-width:26px" onclick="changeSets('${logKey}',-1)" title="${t('train.lessSets')}">−</button> <span>${t('train.setsLabel')} <strong style="color:#e8e8e8">${sets}</strong></span> <button class="mini-btn" style="padding:1px 8px;font-size:14px;line-height:1;min-width:26px" onclick="changeSets('${logKey}',1)" title="${t('train.moreSets')}">+</button> </div>`;
 const progressHtml = computeProgressHtml(exId, log, dateStr);
 const prHtml = getPRBadgesHtml(exId, log, dateStr);
-const steady = checkSteadyAllSets(exId, log, dateStr);
+const steady = checkSteadyAllSets(exId, log, dateStr, logKey);
 return `<div class="ex ${done}" data-ex-id="${exId}" data-log-key="${logKey}" data-flip-key="log:${logKey}" style="${indentStyle}"> ${head} ${markersHtml} <div class="ex-last">${t('train.lastTime')} ${formatSets(last)}</div> ${musclesHtml} ${wHint} <div data-progress>${progressHtml}</div> <div data-pr>${prHtml ? `<div class="pr-row">${prHtml}</div>` : ''}</div> <div data-steady>${steady ? `<div class="pr-row"><span class="pr-badge pr-max" title="${t('train.allSame')}">🎯 ${steady.count}×${steady.r}</span></div>` : ''}</div> ${setsCtrl} ${rows} </div>`;
 }
 function renderTabs(){
@@ -11897,8 +11932,10 @@ function renderDayCard(dateStr){
      <strong style="color:#9f9;cursor:pointer" onclick="openExerciseStats('${id}')">✓ ${escapeHtml(getExerciseName(logBaseId(id)))}</strong>
      <span class="ex-last">${val}</span>
    </div>
-         <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
- </div></div>`;
+          <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
+</div>
+${badges?`<div class="pr-row" style="margin-top:4px;margin-bottom:0">${badges}</div>`:''}
+</div>`;
         });
     }
     const cancelled = status.cancelled || [];
@@ -11938,8 +11975,10 @@ function renderDayCard(dateStr){
      <strong>+ ${escapeHtml(getExerciseName(logBaseId(id)))}</strong>
      <span class="ex-last">${val}</span>
    </div>
-      <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
- </div></div>`;
+       <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
+</div>
+${badges?`<div class="pr-row" style="margin-top:4px;margin-bottom:0">${badges}</div>`:''}
+</div>`;
         });
     }
     return `<div class="day-card">${header}${body}</div>`;
@@ -11995,17 +12034,20 @@ for(let day=1;day<=dim;day++){
   }
 
   let prsHtml='';
-  if(!isSkip && (status.state==='done'||status.state==='part'||status.state==='offplan'||status.state==='today-part'||status.state==='today-none'||status.state==='full-miss')){
-    const prs=getDayPRCounts(dateStr);
-    const steadyCount=getDaySteadyCount(dateStr);
-    if(prs.weight||prs.reps||steadyCount){
-      prsHtml='<div class="cal-day-prs">';
-      if(prs.weight)prsHtml+=`<span class="cal-pr-weight" title="${t('hist.weightRecords')}">🔩${prs.weight>1?prs.weight:''}</span>`;
-      if(prs.reps)prsHtml+=`<span class="cal-pr-reps" title="${t('hist.repsRecords')}">💪${prs.reps>1?prs.reps:''}</span>`;
-      if(steadyCount)prsHtml+=`<span class="cal-pr-steady" title="${t('hist.steadyMax')}">🎯${steadyCount>1?steadyCount:''}</span>`;
-      prsHtml+='</div>';
-    }
+if(!isSkip && (status.state==='done'||status.state==='part'||status.state==='offplan'||status.state==='today-part'||status.state==='today-none'||status.state==='full-miss')){
+  const details = getDayPRDetails(dateStr);
+  const wRows = details.filter(r => r.weightPR);
+  const rRows = details.filter(r => r.repsPR);
+  const sRows = details.filter(r => r.steady);
+  if(wRows.length || rRows.length || sRows.length){
+    const names = rows => escapeHtml([...new Set(rows.map(r => getExerciseName(r.exId)))].join(', '));
+    prsHtml='<div class="cal-day-prs">';
+    if(wRows.length) prsHtml+=`<span class="cal-pr-weight" title="${escapeHtml(t('hist.weightRecords'))}: ${names(wRows)}">🔩${wRows.length>1?wRows.length:''}</span>`;
+    if(rRows.length) prsHtml+=`<span class="cal-pr-reps" title="${escapeHtml(t('hist.repsRecords'))}: ${names(rRows)}">💪${rRows.length>1?rRows.length:''}</span>`;
+    if(sRows.length) prsHtml+=`<span class="cal-pr-steady" title="${escapeHtml(t('hist.steadyMax'))}: ${names(sRows)}">🎯${sRows.length>1?sRows.length:''}</span>`;
+    prsHtml+='</div>';
   }
+}
   html+=`<div class="${classes.join(' ')}" ${onclick}>${tonHtml}<span class="cal-day-num">${num}</span>${prsHtml}${cancelMark}</div>`;
 }
   html+=`</div>`;
@@ -12398,7 +12440,7 @@ function countExercisePRs(exId){
             const pr = checkPRs(exId, e, d);
             if(pr.weightPR) w++;
             if(pr.repsPR) r++;
-            if(checkSteadyAllSets(exId, e, d)) s++;
+            if(checkSteadyAllSets(exId, e, d, k)) s++;
         });
     });
     return { w, r, s };
@@ -17493,7 +17535,7 @@ function changeSets(logKey, delta){
     logs[dateStr][logKey] = logs[dateStr][logKey] || {};
     const log = logs[dateStr][logKey];
     const exId = logBaseId(logKey);
-    const current = (Number.isFinite(log._customSets) && log._customSets > 0) ? log._customSets : getExSets(exId);
+    const current = (Number.isFinite(log._customSets) && log._customSets > 0) ? log._customSets : getExSets(exId, logKey, dateStr);
     const next = current + delta;
     if (next < 1 || next > 20) return;
     if (delta < 0) {
@@ -17526,7 +17568,7 @@ function setSet(logKey, idx, field, value){
 function getExerciseBadges(logKey, log, dateStr){
     const exId = logBaseId(logKey);
     const pr = getPRBadgesHtml(exId, log, dateStr);
-    const steady = EX[exId] && !EX[exId].app ? checkSteadyAllSets(exId, log, dateStr) : null;
+    const steady = EX[exId] && !EX[exId].app ? checkSteadyAllSets(exId, log, dateStr, logKey) : null;
     const steadyHtml = steady ? `<span class="pr-badge pr-max" title="${t('misc.allSameMax')}">🎯 ${steady.count}×${steady.r}</span>` : '';
     return pr + steadyHtml;
 }
