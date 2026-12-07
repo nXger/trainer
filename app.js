@@ -1893,6 +1893,79 @@ function syncCustomEx(){
     customStore.list = list;
   }
 }
+/* ============================================================
+   МИГРАЦИЯ: delts → front_delts + side_delts
+   Однократно перезаписывает старые сохранения.
+   ============================================================ */
+const DELTS_MIGRATION_KEY = 'deltsSplitMigrationV1';
+
+function migrateDeltsToSubparts() {
+  try {
+    if (localStorage.getItem(DELTS_MIGRATION_KEY)) return; // уже мигрировано
+  } catch(e) {}
+
+  let changed = false;
+
+  // ---------- 1. Пользовательские упражнения ----------
+  const customs = customStore.list;
+  customs.forEach(c => {
+    if (c.deleted) return;
+    const m = c.muscles;
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return;
+    if (m.delts === undefined) return;
+
+    const oldVal = parseFloat(m.delts) || 0;
+    delete m.delts;
+    // Жимовые → передняя больше; махи → средняя больше.
+    // Без контекста делим поровну с лёгким перекосом в переднюю.
+    if (m.front_delts === undefined) m.front_delts = Math.round(oldVal * 0.7);
+    if (m.side_delts  === undefined) m.side_delts  = Math.round(oldVal * 0.5);
+    changed = true;
+  });
+  if (changed) customStore.list = customs;
+
+  // ---------- 2. Состояние целей (goalsState) ----------
+  try {
+    const goalsRaw = localStorage.getItem('goalsStateV1');
+    if (goalsRaw) {
+      const goals = JSON.parse(goalsRaw);
+      let goalsChanged = false;
+
+      // abilities → muscleBest
+      if (goals.abilities) {
+        Object.values(goals.abilities).forEach(ab => {
+          if (ab && ab.muscleBest && ab.muscleBest.delts !== undefined) {
+            const v = ab.muscleBest.delts;
+            delete ab.muscleBest.delts;
+            if (ab.muscleBest.front_delts === undefined) ab.muscleBest.front_delts = v * 0.7;
+            if (ab.muscleBest.side_delts  === undefined) ab.muscleBest.side_delts  = v * 0.5;
+            goalsChanged = true;
+          }
+        });
+      }
+
+      // skills → normsPassed
+      if (goals.skills) {
+        Object.values(goals.skills).forEach(sk => {
+          if (sk && sk.normsPassed && sk.normsPassed.delts !== undefined) {
+            const passed = sk.normsPassed.delts;
+            delete sk.normsPassed.delts;
+            if (sk.normsPassed.front_delts === undefined) sk.normsPassed.front_delts = passed;
+            if (sk.normsPassed.side_delts  === undefined) sk.normsPassed.side_delts  = passed;
+            goalsChanged = true;
+          }
+        });
+      }
+
+      if (goalsChanged) localStorage.setItem('goalsStateV1', JSON.stringify(goals));
+    }
+  } catch(e) {}
+
+  // ---------- 3. Отметка ----------
+  try {
+    localStorage.setItem(DELTS_MIGRATION_KEY, '1');
+  } catch(e) {}
+}
 
 function isScheduleActive(schedule,date,startFallback){
   if(!schedule)return false;
@@ -7778,10 +7851,10 @@ const SKILLS = [
     descKey: 'handstandDesc',
     prerequisites: [],
     muscleRequirements: {
-    traps: 0.50, delts: 0.80, triceps: 0.60, serratus: 0.70,
-    rotator_cuff: 0.40, transverse: 0.50, rectus_abdominis: 0.35,
-    fcr: 0.25, fcu: 0.25
-    },
+  traps: 0.50, front_delts: 0.55, side_delts: 0.65, triceps: 0.60, serratus: 0.70,
+  rotator_cuff: 0.40, transverse: 0.50, rectus_abdominis: 0.35,
+  fcr: 0.25, fcu: 0.25
+},
     planExercises: [
     'overhead_press_db', 'incline_feet_pushups', 'plank_protraction',
     'plank', 'wrist_curl', 'wrist_extension'
@@ -7799,10 +7872,10 @@ const SKILLS = [
     descKey: 'handstandWalkDesc',
     prerequisites: ['handstand'],
     muscleRequirements: {
-    traps: 0.55, delts: 0.85, triceps: 0.65, serratus: 0.80,
-    rotator_cuff: 0.45, transverse: 0.55, rectus_abdominis: 0.40,
-    obliques: 0.40, fcr: 0.30, fcu: 0.30
-    },
+  traps: 0.55, front_delts: 0.60, side_delts: 0.70, triceps: 0.65, serratus: 0.80,
+  rotator_cuff: 0.45, transverse: 0.55, rectus_abdominis: 0.40,
+  obliques: 0.40, fcr: 0.30, fcu: 0.30
+},
     planExercises: [
     'overhead_press_db', 'plank_protraction', 'plank',
     'handstand_pushups', 'handstand_pushups_free'
@@ -7822,10 +7895,10 @@ const SKILLS = [
     prerequisites: ['handstandWalk'],
     abilityId: 'handstandPushups',
     muscleRequirements: {
-    traps: 0.55, delts: 0.90, triceps: 0.75, serratus: 0.75,
-    rotator_cuff: 0.45, transverse: 0.55, rectus_abdominis: 0.40,
-    fcr: 0.25, fcu: 0.25
-    },
+  traps: 0.55, front_delts: 0.65, side_delts: 0.75, triceps: 0.75, serratus: 0.75,
+  rotator_cuff: 0.45, transverse: 0.55, rectus_abdominis: 0.40,
+  fcr: 0.25, fcu: 0.25
+},
     planExercises: [
     'overhead_press_db', 'incline_feet_pushups', 'plank_protraction',
     'handstand_pushups', 'handstand_pushups_free', 'wrist_curl', 'wrist_extension'
@@ -7889,9 +7962,9 @@ const SKILLS = [
     prerequisites: [],
     abilityId: 'chest',
     muscleRequirements: {
-    pectoralis_major: 0.90, triceps: 0.60, delts: 0.55,
-    serratus: 0.25, coracobrachialis: 0.25
-    },
+  pectoralis_major: 0.90, triceps: 0.60, front_delts: 0.45, side_delts: 0.30,
+  serratus: 0.25, coracobrachialis: 0.25
+},
     planExercises: [
     'bench_press', 'incline_db_press', 'decline_press',
     'pushups', 'triceps_pushdown'
@@ -13777,8 +13850,10 @@ const customCount = Array.isArray(data.customEx) ? data.customEx.length : 0;
 if(!confirm(t('settings.importConfirm', {logs: logsCount, custom: customCount}))) return;
 store.logs = data.logs;
 if(Array.isArray(data.customEx)){
-customStore.list = data.customEx;
-syncCustomEx();
+  customStore.list = data.customEx;
+  try{ localStorage.removeItem(DELTS_MIGRATION_KEY); }catch(e){}
+  migrateDeltsToSubparts();
+  syncCustomEx();
 }
 if(data.ownPlan){ ownPlanStore.set(data.ownPlan); }
 if(data.planConfigured){ localStorage.setItem('planConfigured','1'); }
@@ -13813,6 +13888,7 @@ reader.readAsText(file);
 function resetAll(){
     if(!confirm(t('settings.resetConfirm'))) return;
     if(!confirm(t('settings.resetConfirm2'))) return;
+    localStorage.removeItem(DELTS_MIGRATION_KEY);   // ← добавить
     localStorage.removeItem('logs');
     localStorage.removeItem('customEx');
     localStorage.removeItem('lastBackupDate');
@@ -17847,6 +17923,7 @@ const restoredAfterLangChange = restoreLanguageState();
 syncCustomEx();
 migrateBodyWeightHistory();
 migrateBlockScheduleOverrides();
+migrateDeltsToSubparts();    
 initAppBackNavigation();
 if (restoredAfterLangChange && tutorialState.active) {
 
