@@ -17,6 +17,7 @@ const CHANGELOG = [
         ru: 'Дельтовидные разделены на передние и средние',
         en: 'The delts are divided into front and side'
       }
+    ]
   },
     {
     version: '1.5.0',
