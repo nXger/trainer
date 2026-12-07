@@ -55,10 +55,11 @@ const MUSCLES = [
     {id:'rear_delts',name:'Задние дельты',sub:[]},
   ]},
   {id:'shoulders',name:'Плечи',groups:[
-    {id:'delts',name:'Дельтовидные',sub:['Передняя','Средняя','Задняя']},
-    {id:'rotator_cuff',name:'Вращательная манжета',sub:['Надостная','Подостная','Малая круглая','Подлопаточная']},
-    {id:'teres',name:'Большая и малая круглые',sub:[]},
-  ]},
+  {id:'front_delts',name:'Передняя дельта',sub:[]},
+  {id:'side_delts',name:'Средняя дельта',sub:[]},
+  {id:'rotator_cuff',name:'Вращательная манжета',sub:['Надостная','Подостная','Малая круглая','Подлопаточная']},
+  {id:'teres',name:'Большая и малая круглые',sub:[]},
+]},
   {id:'core',name:'Пресс и кор',groups:[
     {id:'rectus_abdominis',name:'Прямая мышца живота',sub:['Верхняя','Нижняя']},
     {id:'obliques',name:'Косые мышцы',sub:['Внешние','Внутренние']},
@@ -137,7 +138,8 @@ const MUSCLE_COEF = {
   rear_delts:{recovery_rate:0.72,daily_subtraction:0.030},
 
   // Плечи
-  delts:{recovery_rate:0.72,daily_subtraction:0.030},
+  front_delts:{recovery_rate:0.72,daily_subtraction:0.030},
+side_delts:{recovery_rate:0.71,daily_subtraction:0.030},
   rotator_cuff:{recovery_rate:0.70,daily_subtraction:0.030},
   teres:{recovery_rate:0.73,daily_subtraction:0.025},
 
@@ -231,7 +233,8 @@ const MUSCLE_NAMES_I18N = {
   rear_delts:        { ru: 'Задние дельты',                 en: 'Rear deltoids' },
 
   // Плечи
-  delts:             { ru: 'Дельтовидные',                  en: 'Deltoids' },
+  front_delts: { ru: 'Передняя дельта', en: 'Anterior deltoid' },
+side_delts:  { ru: 'Средняя дельта',  en: 'Lateral deltoid'  },
   rotator_cuff:      { ru: 'Вращательная манжета',          en: 'Rotator cuff' },
   teres:             { ru: 'Большая и малая круглые',       en: 'Teres major/minor' },
 
