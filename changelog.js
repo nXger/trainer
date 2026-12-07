@@ -10,6 +10,15 @@
 
 const CHANGELOG = [
     {
+    version: '1.5.1',
+    date: '07.12.2026',
+    changes: [
+      {
+        ru: 'Дельтовидные разделены на передние и средние',
+        en: 'The delts are divided into front and side'
+      }
+  },
+    {
     version: '1.5.0',
     date: '02.12.2026',
     changes: [
