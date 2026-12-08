@@ -15170,10 +15170,455 @@ alert(t('settings.weightInvalid'));
 }
 }
 
+/* ============================================================
+   ПРОПОРЦИОНАЛЬНОСТЬ ТЕЛА
+   ------------------------------------------------------------
+   Погрешность зафиксирована: 40% (порог нормы = 60% от лидера).
+   Коэффициенты получены из стандартных силовых нормативов
+   (средний мужчина 75 кг) × доля мышцы из exercises.js × режим веса.
+
+   Примеры расчёта:
+     Подтягивания обратным хватом 75+10=85: бицепс 70% → 59.5, широчайшие 90% → 76.5
+     Брусья 75×0.95+20=91: трицепс 70% → 63.7, грудь 75% → 68.3
+     Приседания 100: квадрицепс 70% → 70
+     Румынская тяга 90: бицепс бедра 75% → 67.5
+     Ягодичный мост 100: ягодицы 78% → 78
+     Подъём на носки 71+40=111: икры 85% → 94
+     Шраги 100: трапеции 90% → 90
+     Становая 130: разгибатели спины 65% → 84.5
+     Тяга к поясу сидя 70: ромбовидные 75% → 52.5
+     Сведение ног 65: приводящие 90% → 58.5
+     Разведение ног 55: отводящие 82% → 45
+     Обратные разведения 40: задние дельты 85% → 34
+     Тяга к подбородку 45: средняя дельта 60% → 27
+     Жим лёжа 80: передняя дельта 60% → 48
+     Отжимания с протракцией 49: зубчатая 85% → 41
+     Наклон в сторону 25×2=50: косые 70% → 35, квадратная 80% → 40
+     Скручивания на блоке 40: прямая живота 85% → 34
+     Фермерская 32×2=64: сгибатели запястья 55% → 35
+     Толстая рукоятка 60: сгибатели пальцев 75% → 45
+
+   k = 60 / (типичное значение мышцы). Общий множитель сокращается
+   при сравнении — важна только пропорция между мышцами.
+   tier 'small' — мелкие мышцы: калиброваны по изоляции,
+   лидером не становятся.
+============================================================ */
+const PROPORTION_COEF = {
+  // Руки
+  biceps:{k:1.00,tier:'main'}, triceps:{k:0.95,tier:'main'},
+  brachialis:{k:1.50,tier:'main'}, brachioradialis:{k:2.15,tier:'main'},
+  coracobrachialis:{k:2.60,tier:'small'},
+  // Спина
+  lats:{k:0.79,tier:'main'}, traps:{k:0.67,tier:'main'},
+  rhomboids:{k:1.15,tier:'main'}, levator_scapulae:{k:1.35,tier:'main'},
+  erectors:{k:0.71,tier:'main'}, ql:{k:1.50,tier:'main'},
+  teres:{k:1.65,tier:'main'},
+  // Грудь
+  pectoralis_major:{k:0.88,tier:'main'}, pectoralis_minor:{k:2.20,tier:'small'},
+  serratus:{k:1.45,tier:'main'}, intercostals:{k:5.00,tier:'small'},
+  // Плечи
+  front_delts:{k:1.25,tier:'main'}, side_delts:{k:2.20,tier:'main'},
+  rear_delts:{k:1.75,tier:'main'}, rotator_cuff:{k:5.90,tier:'small'},
+  // Ноги
+  quads:{k:0.86,tier:'main'}, glutes:{k:0.77,tier:'main'},
+  hamstrings:{k:0.89,tier:'main'}, adductors:{k:1.05,tier:'main'},
+  abductors:{k:1.35,tier:'main'}, calves:{k:0.64,tier:'main'},
+  foot:{k:1.40,tier:'small'},
+  // Кор
+  rectus_abdominis:{k:1.75,tier:'main'}, obliques:{k:1.70,tier:'main'},
+  iliopsoas:{k:3.50,tier:'main'}, transverse:{k:3.75,tier:'small'},
+  pelvic_floor:{k:4.00,tier:'small'},
+  // Предплечья и кисть
+  fcr:{k:1.70,tier:'main'}, fcu:{k:1.70,tier:'main'},
+  fds:{k:1.35,tier:'main'}, fdp:{k:1.35,tier:'main'},
+  ecrl:{k:5.60,tier:'small'}, ecrb:{k:6.10,tier:'small'}, ecu:{k:5.00,tier:'small'},
+  supinator:{k:5.00,tier:'small'}, pronators:{k:4.70,tier:'small'},
+  fpl:{k:6.70,tier:'small'}, finger_extensors:{k:4.80,tier:'small'},
+  ei:{k:11.0,tier:'small'}, edm:{k:16.5,tier:'small'},
+  apl:{k:15.0,tier:'small'}, thumb_extensors:{k:12.0,tier:'small'},
+  fpb:{k:3.60,tier:'small'}, apb:{k:11.0,tier:'small'},
+  opponens_pollicis:{k:11.0,tier:'small'}, adductor_pollicis:{k:8.30,tier:'small'},
+  adm:{k:18.0,tier:'small'}, fdm:{k:18.0,tier:'small'},
+  opponens_digiti_minimi:{k:15.0,tier:'small'},
+  lumbricals:{k:20.0,tier:'small'}, interossei:{k:13.0,tier:'small'},
+  // Шея
+  scm:{k:9.00,tier:'small'}, scalenes:{k:7.50,tier:'small'},
+  neck_extensors:{k:7.50,tier:'small'},
+};
+
+// Фиксированная погрешность модели. Не настраивается пользователем.
+const PROPORTION_TOLERANCE = 0.40;
+const PROPORTION_SMALL_KEY = 'proportionShowSmallV1';
+const PROPORTION_TARGET_REPS = 12;
+
+// Старая настройка погрешности больше не используется
+try{ localStorage.removeItem('proportionToleranceV1'); }catch(e){}
+
+// Не предлагаем навыки, плиометрику и статику как «вес × повторения»
+const PROPORTION_EX_SKIP = new Set([
+  'front_lever','back_lever','dragon_flag','muscle_ups','handstand_pushups',
+  'handstand_pushups_free','typewriter_pullups','l_sit_pullups','explosive_pullups',
+  'archer_pushups','pseudo_planche_pushups','clap_pushups','finger_pushups',
+  'pistol_squats','deep_single_leg_box_squat','hanging_windshield_wipers',
+  'jump_squats','box_jumps','jumping_lunges','broad_jumps','single_leg_hops',
+  'pogo_jumps','seated_jump_squats','calf_jumps','walk_toes_heels',
+  'plank','side_plank','plank_protraction','stomach_vacuum','kegel',
+  'breath_resistance','weighted_breathing','toe_curl_towel',
+  'neck_flexion','neck_side','neck_extension','neck_extension_prone','neck_extension_side'
+]);
+
+let proportionShowSmall = (function(){
+  try{ return localStorage.getItem(PROPORTION_SMALL_KEY)==='1'; }catch(e){ return false; }
+})();
+let proportionOpen = { ok:false, nodata:false };
+
+function propText(ru,en){ return getLang()==='ru' ? ru : en; }
+function propNum(v){ return String(Math.round((Number(v)||0)*10)/10); }
+
+function propRoundWeight(w){
+  const n = Number(w) || 0;
+  if(n >= 20) return Math.ceil(n/2.5)*2.5;
+  if(n >= 5)  return Math.ceil(n);
+  return Math.ceil(n*2)/2;
+}
+
+function propColor(ratio, th){
+  if(ratio >= th)        return '#6ab06a';
+  if(ratio >= th - 0.15) return '#e8c44d';
+  if(ratio >= th - 0.30) return '#e8a860';
+  return '#e85a5a';
+}
+
+function proportionRerender(){
+  const y = window.scrollY || 0;
+  render();
+  requestAnimationFrame(() => window.scrollTo(0, y));
+}
+function toggleProportionSmall(){
+  proportionShowSmall = !proportionShowSmall;
+  try{ localStorage.setItem(PROPORTION_SMALL_KEY, proportionShowSmall?'1':'0'); }catch(e){}
+  proportionRerender();
+}
+function toggleProportionSection(key){
+  const el = document.getElementById('prop-body-'+key);
+  if(!el) return;
+  const header = el.previousElementSibling;
+  const hidden = el.style.display === 'none';
+  proportionOpen[key] = hidden;
+  slideToggle(el, hidden);
+  if(header) header.classList.toggle('open', hidden);
+}
+
+function addProportionExercise(exId){
+  if(!EX[exId]) return;
+  const dateStr = fmt(todayDate());
+  const dayLog = store.logs[dateStr] || {};
+  const inLog = Object.entries(dayLog).some(([k,v]) =>
+    !k.startsWith('_') && v && logBaseId(k) === exId);
+  const plan = getPlan(todayDate());
+  const inPlan = (plan.main || []).some(k => logBaseId(k) === exId);
+  if(inLog || inPlan){
+    showToast(propText('Уже есть в сегодняшней тренировке','Already in today’s workout'), 'warn');
+    return;
+  }
+  const logs = store.logs;
+  logs[dateStr] = logs[dateStr] || {};
+  let n = 1, key;
+  do { key = exId + '*' + n; n++; } while(logs[dateStr][key]);
+  logs[dateStr][key] = { adHoc:true };
+  store.logs = logs;
+  showToast(propText('Добавлено сегодня: ','Added for today: ') + getExerciseName(exId));
+  proportionRerender();
+}
+
+/* ---------- Подбор упражнений с конкретным весом ---------- */
+function buildProportionExIndex(){
+  const stats = getChallengeExerciseStats();
+  const own = ownPlanStore.get();
+  const planIds = new Set();
+  if(own && own.enabled){
+    (own.items || []).forEach(it => planIds.add(it.id));
+    (own.blocks || []).forEach(b =>
+      getBlockExercises(b, own.blocks || []).forEach(id => planIds.add(id)));
+  }
+  const index = [];
+  Object.entries(EX).forEach(([id, ex]) => {
+    if(!ex || ex.app) return;
+    if(PROPORTION_EX_SKIP.has(id)) return;
+    if(/сек/i.test(String(ex.reps || ''))) return;
+    const muscles = getMusclesFromEx(ex);
+    if(!muscles.length) return;
+    const mode = getWeightMode(id);
+    const st = stats[id] || null;
+    index.push({
+      id, name:getExerciseName(id), mode, muscles,
+      mult: mode === 'one' ? 2 : 1,
+      bwEff: mode === 'bodyweight' ? getEffectiveBodyWeight(ex, id) : 0,
+      group: (st && st.maxReps > 0) ? 0 : (planIds.has(id) ? 1 : 2),
+      knownW: st ? Number(st.maxWeight) || 0 : 0,
+      knownR: st ? Number(st.maxReps) || 0 : 0
+    });
+  });
+  return index;
+}
+
+function getProportionTargets(index, muscleId, needKg, limit){
+  const reps = PROPORTION_TARGET_REPS;
+  const factor = 1 + effectiveReps(reps) / E1RM_CONFIG.divisor;
+  const kg = t('common.kg');
+  const out = [];
+  index.forEach(item => {
+    const m = item.muscles.find(x => x.id === muscleId);
+    if(!m || m.loadFactor < 0.35) return;
+    const needBase1RM = needKg / (m.loadFactor * item.mult);
+    if(!(needBase1RM > 0)) return;
+    const workBase = needBase1RM / factor;
+    let text = '', note = '', repsOut = reps;
+
+    if(item.mode === 'bodyweight'){
+      const added = workBase - item.bwEff;
+      if(added >= 1){
+        text = '+' + propNum(propRoundWeight(added)) + ' ' + kg + ' × ' + reps;
+        note = propText('доп. вес','added weight');
+      } else {
+        const nr = repsForTarget1RM(item.bwEff, needBase1RM);
+        if(nr === null || nr < 2 || nr > 30) return;
+        repsOut = nr;
+        text = t('misc.ownWeight') + ' × ' + nr;
+      }
+    } else {
+      text = propNum(propRoundWeight(workBase)) + ' ' + kg + ' × ' + reps;
+      if(item.mode === 'one') note = propText('на сторону','per side');
+    }
+
+    let now = '';
+    if(item.knownR > 0){
+      const w = item.knownW > 0 ? propNum(item.knownW) + ' ' + kg : t('misc.ownWeight');
+      now = propText('рекорд ','best ') + w + ' · ' + item.knownR + ' ' + t('common.reps');
+    }
+
+    out.push({
+      id:item.id, name:item.name, text, reps:repsOut,
+      sub:[note, now].filter(Boolean).join(' · '),
+      group:item.group, share:m.loadFactor
+    });
+  });
+  out.sort((a,b) =>
+    a.group - b.group ||
+    b.share - a.share ||
+    a.name.localeCompare(b.name, getLang()));
+  return out.slice(0, limit || 3);
+}
+
+/* ---------- Расчёт ---------- */
+function computeBodyProportion(){
+  const values = getMaxWeightByMuscle();
+  const rows = [];
+  Object.entries(PROPORTION_COEF).forEach(([id,cfg]) => {
+    if(!(id in MUSCLE_BY_ID)) return;
+    const value = Number(values[id]) || 0;
+    rows.push({
+      id, name:getMuscleName(id), tier:cfg.tier, k:cfg.k,
+      value, vp:value*cfg.k, hasData:value>0
+    });
+  });
+
+  const withData = rows.filter(r => r.hasData);
+  const mainPool = withData.filter(r => r.tier === 'main');
+  const refPool  = mainPool.length ? mainPool : withData;
+  const leader = refPool.reduce((b,r) => (!b || r.vp > b.vp) ? r : b, null);
+
+  const th = 1 - PROPORTION_TOLERANCE;
+  const compared = withData.filter(r => proportionShowSmall || r.tier === 'main');
+
+  const list = compared.map(r => {
+    const ratio  = leader ? r.vp / leader.vp : 0;
+    const needVp = leader ? th * leader.vp : 0;
+    return { ...r, ratio, needKg: needVp / r.k };
+  });
+
+  const lagging = list
+    .filter(r => leader && r.id !== leader.id && r.ratio < th)
+    .sort((a,b) => a.ratio - b.ratio);
+  const ok = list
+    .filter(r => !leader || r.id === leader.id || r.ratio >= th)
+    .sort((a,b) => b.ratio - a.ratio);
+  const noData = rows.filter(r => !r.hasData && (proportionShowSmall || r.tier === 'main'));
+
+  if(lagging.length){
+    const index = buildProportionExIndex();
+    lagging.forEach(r => { r.targets = getProportionTargets(index, r.id, r.needKg, 3); });
+  }
+
+  return { leader, lagging, ok, noData, th, total:list.length };
+}
+
+/* ---------- Отрисовка ---------- */
+function propBarHtml(r, th, isLeader){
+  const pct   = Math.round(r.ratio * 100);
+  const color = isLeader ? '#e4c77f' : propColor(r.ratio, th);
+  const width = Math.max(2, Math.min(100, pct));
+  return `<div class="prop-row-top">
+      <span>${escapeHtml(r.name)}${isLeader ? ' <em class="prop-crown">★</em>' : ''}</span>
+      <strong style="color:${color}">${pct}%</strong>
+    </div>
+    <div class="prop-track">
+      <div class="prop-fill" style="width:${width}%;background:${color}"></div>
+      <i class="prop-limit" style="left:${Math.round(th*100)}%"></i>
+    </div>`;
+}
+
+function renderProportionLagRow(r, th){
+  const targets = r.targets || [];
+  const list = targets.length
+    ? targets.map(tg => `
+      <div class="prop-target">
+        <span class="prop-target-name">${escapeHtml(tg.name)}</span>
+        <strong class="prop-target-val">${escapeHtml(tg.text)}</strong>
+        <button type="button" class="prop-add" title="${propText('Добавить в сегодняшнюю тренировку','Add to today’s workout')}"
+          onclick="addProportionExercise('${tg.id}')">＋</button>
+        ${tg.sub ? `<i class="prop-target-sub">${escapeHtml(tg.sub)}</i>` : ''}
+      </div>`).join('')
+    : `<div class="prop-empty">${gt('noSuitableExercises')}</div>`;
+
+  return `<div class="prop-row">
+    ${propBarHtml(r, th, false)}
+    <div class="prop-meta">${propText(
+      `Дотянуть до ${Math.round(th*100)}% — подойдёт:`,
+      `Reach ${Math.round(th*100)}% with:`)}</div>
+    <div class="prop-targets">${list}</div>
+  </div>`;
+}
+
+function renderProportionOkRow(r, th, isLeader){
+  return `<div class="prop-row">
+    ${propBarHtml(r, th, isLeader)}
+    ${isLeader ? `<div class="prop-meta">${propText('Ваша самая развитая мышца','Your most developed muscle')}</div>` : ''}
+  </div>`;
+}
+
+function renderProportionSection(prop){
+  const thPct  = Math.round(prop.th * 100);
+  const tolPct = Math.round(PROPORTION_TOLERANCE * 100);
+  let html = `<h2>${propText('⚖️ Пропорции тела','⚖️ Body proportions')}</h2>`;
+
+  if(!prop.leader){
+    return html + `<div class="ex" style="color:#888;font-size:13px">${propText(
+      'Запишите несколько подходов с весом — и здесь появится сравнение мышц и подбор упражнений.',
+      'Log a few sets — muscle comparison and exercise targets will appear here.')}</div>`;
+  }
+
+  html += `<div class="ex" style="padding:13px">
+    <div class="prop-ref">
+      <small>${propText('Самая развитая мышца','Most developed muscle')}</small>
+      <strong>${escapeHtml(prop.leader.name)}</strong>
+      <i>${propText(
+        `Остальные мышцы сравниваются с ней с поправкой на их природную силу. Отстаёт та, что ниже ${thPct}%.`,
+        `Other muscles are compared with it, adjusted for their natural strength. Below ${thPct}% counts as lagging.`)}</i>
+    </div>
+    <div class="prop-controls">
+      <span class="prop-fixed" title="${propText('Значение фиксированное','Fixed value')}">
+        ${propText('Погрешность','Tolerance')} <b>${tolPct}%</b>
+      </span>
+      <button type="button" class="prop-chip${proportionShowSmall?' on':''}" onclick="toggleProportionSmall()">
+        <i></i>${propText('Мелкие мышцы','Small muscles')}
+      </button>
+    </div>`;
+
+  if(prop.lagging.length){
+    html += `<div class="prop-sub">${propText('Отстают','Lagging')} · ${prop.lagging.length}</div>`;
+    html += prop.lagging.map(r => renderProportionLagRow(r, prop.th)).join('');
+  } else {
+    html += `<div class="prop-empty">${propText(
+      `Ни одна мышца не проседает ниже ${thPct}%.`,
+      `No muscle falls below ${thPct}%.`)}</div>`;
+  }
+
+  html += `<div class="prop-group-header${proportionOpen.ok?' open':''}" onclick="toggleProportionSection('ok')">
+      <span class="prop-arrow">▸</span>
+      <span>${propText('В норме','Within norm')}</span>
+      <span class="prop-count">${prop.ok.length}</span>
+    </div>
+    <div id="prop-body-ok" style="display:${proportionOpen.ok?'block':'none'}">
+      ${prop.ok.length
+        ? prop.ok.map(r => renderProportionOkRow(r, prop.th, r.id === prop.leader.id)).join('')
+        : `<div class="prop-empty">—</div>`}
+    </div>`;
+
+  if(prop.noData.length){
+    html += `<div class="prop-group-header${proportionOpen.nodata?' open':''}" onclick="toggleProportionSection('nodata')">
+        <span class="prop-arrow">▸</span>
+        <span>${propText('Нет данных','No data')}</span>
+        <span class="prop-count">${prop.noData.length}</span>
+      </div>
+      <div id="prop-body-nodata" style="display:${proportionOpen.nodata?'block':'none'}">
+        <div class="prop-tags">${prop.noData.map(r =>
+          `<span class="prop-tag">${escapeHtml(r.name)}</span>`).join('')}</div>
+      </div>`;
+  }
+
+  html += `<div class="prop-note">${propText(
+    `Ноги и спина от природы тянут больше, пальцы и шея — меньше, поэтому перед сравнением вес каждой мышцы приводится к общей шкале. Веса в подсказках — рабочие, на ${PROPORTION_TARGET_REPS} повторений: с ними мышца дотянет до порога. Коэффициенты приблизительные, поэтому сравнение учитывает погрешность ${tolPct}%.`,
+    `Legs and back are naturally stronger than fingers or neck, so every muscle is brought to a common scale before comparison. The weights shown are working sets of ${PROPORTION_TARGET_REPS} reps that bring the muscle up to the threshold. Coefficients are approximate, so the comparison allows a ${tolPct}% margin.`)}</div>
+  </div>`;
+
+  return html;
+}
+
+(function injectProportionStyles(){
+  const old = document.getElementById('proportion-styles');
+  if(old) old.remove();
+  const s = document.createElement('style');
+  s.id = 'proportion-styles';
+  s.textContent = `
+.prop-ref{padding:10px 12px;border:1px solid #6d5c33;border-radius:10px;background:linear-gradient(150deg,#2a2418,#1c1c1c 65%);margin-bottom:10px}
+.prop-ref small{display:block;font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#9a9280}
+.prop-ref strong{display:block;font-size:15px;color:#f0d17d;margin-top:4px}
+.prop-ref i{display:block;font-style:normal;font-size:10.5px;color:#8a8a8a;margin-top:5px;line-height:1.5}
+.prop-controls{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-bottom:6px}
+.prop-fixed{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:20px;border:1px dashed #3a3a3a;background:#191919;color:#8a8a8a;font-size:10.5px;cursor:default}
+.prop-fixed b{color:#cbb277;font-size:11px}
+.prop-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:20px;border:1px solid #3a3a3a;background:#1c1c1c;color:#9a9a9a;font-size:10.5px;font-family:inherit;cursor:pointer}
+.prop-chip i{width:8px;height:8px;border-radius:50%;background:#4a4a4a}
+.prop-chip.on{color:#f0d17d;border-color:#6d5c33;background:#2b2418}
+.prop-chip.on i{background:#8bc98b;box-shadow:0 0 7px #8bc98b99}
+.prop-sub{font-size:11px;color:#c9a24a;margin:12px 0 2px;font-weight:700}
+.prop-row{padding:9px 0;border-top:1px solid #2a2a2a}
+.prop-row-top{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;margin-bottom:5px;color:#ddd}
+.prop-crown{font-style:normal;color:#e4c77f}
+.prop-track{position:relative;height:6px;border-radius:6px;background:#333}
+.prop-fill{height:100%;border-radius:6px;animation:smGrowW .6s var(--sm-ease,cubic-bezier(.22,1,.36,1))}
+.prop-limit{position:absolute;top:-3px;width:2px;height:12px;background:#e8e8e8;opacity:.5}
+.prop-meta{font-size:10.5px;color:#8a8a8a;margin-top:6px;line-height:1.4}
+.prop-targets{display:flex;flex-direction:column;gap:5px;margin-top:6px}
+.prop-target{display:grid;grid-template-columns:1fr auto auto;gap:3px 8px;align-items:center;padding:7px 9px;border:1px solid #333;border-radius:8px;background:#1e1e1e}
+.prop-target-name{min-width:0;font-size:11.5px;color:#ddd;overflow-wrap:anywhere}
+.prop-target-val{font-size:11.5px;color:#f0d17d;white-space:nowrap}
+.prop-target-sub{grid-column:1/-1;font-style:normal;font-size:9.5px;color:#7f7f7f}
+.prop-add{width:24px;height:24px;flex:0 0 auto;border-radius:7px;border:1px solid #4a4433;background:#262218;color:#cbb277;font-size:13px;line-height:1;font-family:inherit;cursor:pointer;transition:background .15s,transform .12s}
+.prop-add:hover{background:#332c1e;border-color:#806b3c}
+.prop-add:active{transform:scale(.9)}
+.prop-group-header{display:flex;align-items:center;gap:8px;padding:9px 11px;margin-top:8px;border:1px solid #333;border-radius:9px;background:#1e1e1e;color:#ddd;font-size:12.5px;cursor:pointer}
+.prop-arrow{display:inline-block;transition:transform .28s var(--sm-ease,cubic-bezier(.22,1,.36,1))}
+.prop-group-header.open .prop-arrow{transform:rotate(90deg)}
+.prop-count{margin-left:auto;color:#888;font-size:11px}
+.prop-empty{color:#777;font-size:11.5px;padding:9px 0}
+.prop-tags{display:flex;flex-wrap:wrap;gap:5px;padding:8px 0}
+.prop-tag{font-size:10.5px;color:#9a9a9a;background:#1c1c1c;border:1px solid #333;border-radius:20px;padding:4px 9px}
+.prop-note{font-size:10.5px;color:#888;line-height:1.55;margin-top:11px;padding-top:9px;border-top:1px solid #2a2a2a}
+@media(max-width:380px){
+  .prop-target{grid-template-columns:1fr auto}
+  .prop-target-val{grid-column:1/-1;justify-self:start}
+  .prop-add{grid-row:1;grid-column:2}
+}
+`;
+  document.head.appendChild(s);
+})();
 
 /* ---------- Тренер ---------- */
 function renderTrainer(){
   const { loads, days, dailyDeltas } = computeAllMuscleLoads();
+  const prop = computeBodyProportion();
 
   const planMuscles = new Set();
   const allPlanExIds = new Set();
@@ -15268,6 +15713,7 @@ return `<div class="muscle-item">
     });
   }
 
+  html += renderProportionSection(prop);
   html += `<h2>${t('trainer.recommendations')}</h2>`;
 html += `<div id="trainer-recommendations">`;
 const recs = [];
@@ -15297,6 +15743,11 @@ if(ready.length){
 
   if(notInPlan.length){
   recs.push(`${t('trainer.notUsed')} ${notInPlan.map(g => getMuscleName(g.id)).join(', ')}`);
+}
+if(prop.lagging.length){
+  const names = prop.lagging.slice(0,4).map(r => r.name).join(', ');
+  recs.push(propText('⚖️ Пропорции: подтянуть ','⚖️ Proportions: bring up ') + names +
+    (prop.lagging.length > 4 ? propText(' и др.',' and others') : ''));
 }
 if(!recs.length) recs.push(t('trainer.balanced'));
 
