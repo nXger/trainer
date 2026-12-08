@@ -9,6 +9,16 @@
 // ============================================================
 
 const CHANGELOG = [
+  {
+    version: '1.6.0',
+    date: '08.12.2026',
+    changes: [
+      {
+        ru: 'Во вкладке «Тренер» появилось сравнение пропорций тела: приложение находит отстающие мышцы и подбирает упражнения с нужным весом, которые можно сразу добавить в тренировку.',
+        en: 'The Trainer tab now compares your body proportions: it finds lagging muscles and suggests exercises with the weight you need — ready to add to today’s workout.'
+      }
+    ]
+  },
     {
     version: '1.5.1',
     date: '07.12.2026',
