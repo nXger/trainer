@@ -7797,7 +7797,7 @@ function getSkillMuscleNorms(skill, muscleMaxWeights){
     ) || 0;
 
     const percent = target > 0
-      ? Math.min(100, Math.round(current / target * 100))
+      ? Math.min(100, Math.floor(current / target * 100))
       : 0;
 
     const recommendations =
@@ -8113,27 +8113,16 @@ return challengeText(skill.titleKey);
 // с учётом того, что некоторые нормативы могли быть
 // выполнены раньше.
 function getSavedSkillMuscleNorms(skill, saved, currentMuscles){
-
-  const rows = getSkillMuscleNorms(
-    skill,
-    currentMuscles
-  );
-
+  const rows = getSkillMuscleNorms(skill, currentMuscles);
   saved.normsPassed = saved.normsPassed || {};
-
   rows.forEach(row => {
-
     if(row.passed){
       saved.normsPassed[row.id] = true;
+    } else {
+      delete saved.normsPassed[row.id];
     }
-
-    row.passed = row.passed ||
-      saved.normsPassed[row.id] === true;
-
   });
-
   return rows;
-
 }
 
 
@@ -8894,10 +8883,10 @@ function getSkillCardSummary(skill, saved, normRows){
     const rows = normRows || [];
     const passed = rows.filter(r => r.passed).length;
     const pct = rows.length
-    ? Math.min(...rows.map(r =>
-    Math.min(100, Math.round(r.current / Math.max(0.01, r.target) * 100))
+  ? Math.min(...rows.map(r =>
+      Math.min(100, Math.floor(r.current / Math.max(0.01, r.target) * 100))
     ))
-    : 100;
+  : 100;
     return gt('sumNorms', { passed, total: rows.length, pct });
 }
 
@@ -8998,7 +8987,7 @@ function renderSkillsContent(){
     `).join('')
     : `<div class="challenge-note">${gt('noSuitableExercises')}</div>`;
 
-    const percent = Math.min(100, Math.round(row.current / Math.max(0.01, row.target) * 100));
+    const percent = Math.min(100, Math.floor(row.current / Math.max(0.01, row.target) * 100));
     return `
     <div class="challenge-muscle">
     <div class="challenge-muscle-top">
