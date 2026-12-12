@@ -187,7 +187,7 @@ const MUSCLE_NAMES_I18N = {
   // Руки
   biceps:            { ru: 'Бицепс плеча',                  en: 'Biceps' },
   triceps:           { ru: 'Трицепс плеча',                 en: 'Triceps' },
-  brachialis:        { ru: 'Плечевая мышца',                en: 'Brachialis' },
+  brachialis:        { ru: 'Плечевая мышца (брахиалис)',                en: 'Brachialis' },
   coracobrachialis:  { ru: 'Клювовидно-плечевая мышца',     en: 'Coracobrachialis' },
   brachioradialis:   { ru: 'Плечелучевая мышца',            en: 'Brachioradialis' },
   supinator:         { ru: 'Супинатор',                     en: 'Supinator' },
