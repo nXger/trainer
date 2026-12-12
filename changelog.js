@@ -9,6 +9,45 @@
 // ============================================================
 
 const CHANGELOG = [
+{
+version: '1.7.0',
+date: '12.12.2026',
+changes: [
+{
+ru: 'Исправлен учёт упражнений на время (планка, висы, статика): секунды пересчитываются в повторения, поэтому тоннаж, усталость, рейтинг и рекорды теперь считаются корректно.',
+en: 'Fixed timed exercises (plank, hangs, static holds): seconds are converted into reps, so tonnage, fatigue, rating and records are now calculated correctly.'
+},
+{
+ru: 'Усталость мышц видна прямо в тренировке: мышцы в карточках подсвечены цветом, добавлены предупреждения и автоотмена упражнений при перетрене с возможностью вернуть их обратно.',
+en: 'Muscle fatigue is now visible during a workout: muscles are colour-coded on exercise cards, with warnings and automatic cancellation of overtrained exercises — you can bring them back.'
+},
+{
+ru: 'В карточке упражнения показывается лучшая прошлая тренировка («Лучший раз»), а расчётный 1ПМ для собственного веса отображается в дополнительном весе.',
+en: 'Exercise cards now show your best previous session ("Best"), and the estimated 1RM for bodyweight exercises is displayed as added weight.'
+},
+{
+ru: 'Добавлен поиск по плану во вкладке «Свои»: переход по совпадениям, автоматическое раскрытие вложенных блоков и счётчик найденного внутри каждого блока.',
+en: 'Added search inside your plan on the Custom tab: jump between matches, nested blocks expand automatically, and each block shows how many matches it contains.'
+},
+{
+ru: 'Колесо фортуны: фильтр по усталости мышц, поиск по мышцам и разделам тела, а без выбранных фильтров в пул попадают все упражнения.',
+en: 'Fortune wheel: filter by muscle fatigue, search by muscles and body parts, and with no filters selected every exercise goes into the pool.'
+},
+{
+ru: 'Уточнены коэффициенты пропорций тела — убраны «ложные лидеры»; подбор упражнений расширен и учитывает статику и упражнения на время.',
+en: 'Body proportion coefficients refined — false leaders removed; exercise suggestions expanded and now cover static and timed exercises.'
+},
+{
+ru: 'Исправлено обучение: шаги больше не перескакивают вперёд и корректно работают на английском языке.',
+en: 'Fixed the tutorial: steps no longer skip ahead and now work correctly in English.'
+},
+{
+ru: 'Убраны повторяющиеся рекомендации в «Тренере», ускорен пересчёт усталости и очищен неиспользуемый код.',
+en: 'Removed duplicate recommendations in Trainer, sped up fatigue recalculation and cleaned up unused code.'
+}
+]
+},
+
   {
     version: '1.6.0',
     date: '08.12.2026',
