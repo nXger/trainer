@@ -17,7 +17,6 @@ const BUILTIN_IDS=Object.keys(EX);
 function sortedExerciseEntries(){
   return Object.entries(EX).sort((a,b)=>getExerciseName(a[0]).localeCompare(getExerciseName(b[0]), getLang()));
 }
-function muscleNames(ids){ return (ids||[]).map(id=>getMuscleName(id)); }
 function muscleSummary(muscles){
   if(!muscles) return '';
   let entries;
@@ -29,8 +28,6 @@ function muscleSummary(muscles){
   }).join(', ');
 }
 // Локализованные дни и месяцы (перекрываем статические из data.js)
-function getDaysArray(){ return [0,1,2,3,4,5,6].map(d => dayShort(d)); }
-function getMonthsArray(){ return [0,1,2,3,4,5,6,7,8,9,10,11].map(m => monthName(m)); }
 /* ---------- Markers ---------- */
 function getMarkerName(marker) {
   const lang = getLang();
@@ -667,11 +664,17 @@ function getMusclesFromEx(ex){
     .filter(item => item.loadFactor > 0);
 }
 
-function getPlanItem(exId){
-  const own = ownPlanStore.get();
-  if(!own || !own.enabled) return null;
-  return (own.items || []).find(it => it.id === exId) || null;
+/* 1 повторение ≈ 5 секунд удержания */
+const SECONDS_PER_REP = 5;
+function isTimeExercise(exId){
+const ex = EX[exId];
+return !!(ex && /сек/i.test(String(ex.reps || '')));
 }
+function repEquivalent(exId, reps){
+const n = Number(reps) || 0;
+return isTimeExercise(exId) ? n / SECONDS_PER_REP : n;
+}
+
 function findBlockChild(exId, blocks){
   // Упражнение всегда лежит прямым потомком какого-то блока (даже вложенного),
   // поэтому достаточно пройти по children всех блоков.
@@ -721,6 +724,8 @@ function getLoadLabel(load){
   if(load > LOAD_GREEN)  return t('load.moderate');
   return t('load.recovered');
 }
+
+
 
 function renderBodyWeightHistoryHtml(){
 const hist = getBodyWeightHistory().slice().reverse();
@@ -904,6 +909,7 @@ byDate[String(e.date)] = w;
 });
 const clean = Object.keys(byDate).sort().map(d => ({ date:d, weight:byDate[d] }));
 __bwHistCache = clean;
+__fatigueLoadsCache = null;
 try{
 localStorage.setItem(BW_HISTORY_KEY, JSON.stringify(clean));
 if(clean.length) localStorage.setItem('bodyWeight', String(clean[clean.length-1].weight));
@@ -1096,7 +1102,7 @@ let todayIsSkip = false;        // сегодня — явный пропуск 
       let tonnage = 0, maxW = 0;
       (s.log.sets || []).forEach(set => {
         if(!set) return;
-        const r = parseFloat(set.r) || 0;
+        const r = repEquivalent(logBaseId(s.id), parseFloat(set.r));
         if(r <= 0) return;
             const w = parseFloat(set.w) || 0;
     // Если упражнение с собственным весом — суммируем eff.вес тела и доп.вес.
@@ -1169,9 +1175,10 @@ return { loads, days, dailyDeltas };
 
 
 let __planSetsCache={};
+let __fatigueLoadsCache=null;
 const store={
 get logs(){return JSON.parse(localStorage.getItem('logs')||'{}')},
-set logs(v){localStorage.setItem('logs',JSON.stringify(v));__planSetsCache={};},
+set logs(v){localStorage.setItem('logs',JSON.stringify(v));__planSetsCache={};__fatigueLoadsCache=null;},
 };
 const customStore={
   get list(){return JSON.parse(localStorage.getItem('customEx')||'[]')},
@@ -1563,7 +1570,6 @@ const __reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-
   const s = document.createElement('style');
   s.id = 'anim-styles';
   s.textContent = `
-    @keyframes appFadeIn { from { opacity: 0; } to { opacity: 1; } }
     @keyframes formExpand { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes tutorialPulse {
       0%, 100% { box-shadow: 0 0 0 0 rgba(106,176,106,0.7); }
@@ -1892,6 +1898,7 @@ function syncCustomEx(){
   if(changed){
     customStore.list = list;
   }
+  __fatigueLoadsCache = null;
 }
 /* ============================================================
    МИГРАЦИЯ: delts → front_delts + side_delts
@@ -2018,13 +2025,6 @@ function isDisabledOn(item, dateStr){
 function isCurrentlyDisabled(item){
   return isDisabledOn(item, fmt(todayDate()));
 }
-// Склонение слова "день"
-function daysWord(n) {
-  const mod100 = n % 100;
-  const mod10 = n % 10;
-
-
-return plural(n, 'day')}
 
 // Дата окончания отдыха и оставшееся время
 function disabledUntilLabel(until){
@@ -2383,6 +2383,42 @@ function getLastEntryBefore(exId, dateStr){
   }
   return null;
 }
+
+// Лучшая прошлая сессия: сначала макс. вес, при равенстве — тоннаж.
+// При полном равенстве берём более свежую дату.
+function getBestEntryBefore(exId, dateStr){
+const logs = store.logs;
+const ex = EX[exId];
+if(!ex || ex.app) return null;
+const mode = getWeightMode(exId);
+const wMult = mode === 'one' ? 2 : 1;
+let best = null, bestW = -1, bestTon = -1;
+Object.keys(logs).filter(d => d < dateStr).sort().forEach(d => {
+const day = logs[d];
+if(!day) return;
+const bwEff = getEffectiveBodyWeight(ex, exId, d);
+Object.entries(day).forEach(([k, e]) => {
+if(k.startsWith('_') || !e || !e.done || e._skipped) return;
+if(logBaseId(k) !== exId) return;
+let maxW = 0, ton = 0;
+(e.sets || []).forEach(s => {
+if(!s) return;
+const w0 = parseFloat(s.w) || 0;
+const r = repEquivalent(exId, parseFloat(s.r));
+if(w0 > maxW) maxW = w0;
+if(r <= 0) return;
+const w = mode === 'bodyweight' ? bwEff + Math.max(w0, 0) : Math.max(w0, 0);
+if(w > 0) ton += w * r * wMult;
+});
+if(maxW > bestW || (maxW === bestW && ton >= bestTon)){
+bestW = maxW; bestTon = ton;
+best = { date: d, ...e };
+}
+});
+});
+return best;
+}
+
 function getExerciseHistoryBefore(exId, dateStr){
   const logs = store.logs;
   let maxW = 0;
@@ -2452,31 +2488,7 @@ function checkPRs(exId,log,dateStr){
   });
   return {weightPR,repsPR};
 }
-function getDaySteadyCount(dateStr){
-  const dayLog = store.logs[dateStr] || {};
-  let count = 0;
-  Object.entries(dayLog).forEach(([k,e])=>{
-    if(k.startsWith('_')||!e||!e.done) return;
-    const ex = EX[logBaseId(k)];
-    if(!ex||ex.app) return;
-    if(checkSteadyAllSets(logBaseId(k), e, dateStr, k)) count++;
-  });
-  return count;
-}
-function getDayPRCounts(dateStr){
-  const dayLog=store.logs[dateStr]||{};
-  let weight=0,reps=0;
-  Object.entries(dayLog).forEach(([k,e])=>{
-    if(k.startsWith('_')||!e||!e.done)return;
-    const exId = logBaseId(k);
-    const ex = EX[exId];
-    if(!ex || ex.app) return;
-    const {weightPR,repsPR}=checkPRs(exId, e, dateStr);
-    if(weightPR)weight++;
-    if(repsPR)reps++;
-  });
-  return {weight,reps};
-}
+
 function getDayPRDetails(dateStr){
   const dayLog = store.logs[dateStr] || {};
   const rows = [];
@@ -2632,15 +2644,7 @@ function updateDayMeta(){
   el.innerHTML=html;
   el.style.display=html?'flex':'none';
 }
-function getLastEntry(exId){
-  const logs=store.logs;
-  const dates=Object.keys(logs).sort().reverse();
-  for(const d of dates){
-    const e=logs[d]&&logs[d][exId];
-    if(e&&e.done)return {date:d,...e};
-  }
-  return null;
-}
+
 function formatSets(log){
   if(!log) return t('train.noData');
   if(!log.sets || !log.sets.length) return t('train.noData');
@@ -2698,7 +2702,7 @@ const bwEff = getEffectiveBodyWeight(ex, exId, dateStr);
 (Array.isArray(e.sets) ? e.sets : []).forEach(s => {
 if(!s) return;
 const w0 = parseFloat(s.w) || 0;
-const r = parseFloat(s.r) || 0;
+const r = repEquivalent(exId, parseFloat(s.r));
 if(r <= 0) return;
 sets++;
 const w = weightMode === 'bodyweight' ? bwEff + Math.max(w0, 0) : Math.max(w0, 0);
@@ -2777,7 +2781,7 @@ function getExerciseRatingVolume(exId, dayLog, dateStr){
       if(!s) return;
 
       const w0 = parseFloat(s.w) || 0;
-      const reps = parseFloat(s.r) || 0;
+      const reps = repEquivalent(exId, parseFloat(s.r));
 
       if(reps <= 0) return;
 
@@ -2900,16 +2904,6 @@ function getRatingSummary(dateStr){
 const bonusDays = tournamentReadJson(
   RATING_BONUS_STORAGE_KEY,
   {}
-);
-
-const bonusTotal = Object.values(bonusDays).reduce(
-  (sum, value) => {
-    const n = Number(value);
-    return sum + (
-      Number.isFinite(n) ? Math.max(0, n) : 0
-    );
-  },
-  0
 );
 
 totalPoints = getLifetimeRatingPoints(
@@ -3120,17 +3114,6 @@ function getDeveloperRatingBonus(dateStr) {
   return Math.max(0, value);
 }
 
-function isTournamentCalendarDate(dateStr, tournamentData) {
-  const data = tournamentData || getTournamentData();
-
-  return data.tournaments.some(item =>
-    item &&
-    item.startDate &&
-    item.endDate &&
-    dateStr >= item.startDate &&
-    dateStr <= item.endDate
-  );
-}
 
 function getCreditsData() {
   const tournamentData = getTournamentData();
@@ -7653,7 +7636,7 @@ function getMaxWeightByMuscle(exerciseIds){
 
       (e.sets || []).forEach(set => {
         if(!set) return;
-        const r = parseFloat(set.r) || 0;
+        const r = repEquivalent(exId, parseFloat(set.r));
         if(r <= 0) return;
         const w0 = Math.max(0, parseFloat(set.w) || 0);
         const effW = weightMode === 'bodyweight' ? bwEff + w0 : w0;
@@ -8687,25 +8670,6 @@ function returnAbilityToSkill(abilityId){
 // РУЧНОЙ ВВОД ЧИСЛОВОГО РЕЗУЛЬТАТА
 // ============================================================
 
-function saveManualAbilityValue(abilityId){
-    const ability = ABILITIES.find(a => a.id === abilityId);
-    if(!ability || ability.type !== 'manualNumber') return;
-    const input = document.getElementById('ability-input-' + abilityId);
-    if(!input) return;
-    const value = Number(input.value);
-    if(!Number.isFinite(value) || value < 0){
-    alert(gt('enterValidNumber'));
-    return;
-    }
-    const state = syncGoalsState();
-    const saved = state.abilities[abilityId] || {};
-    saved.value = Math.max(Number(saved.value) || 0, value);
-    saved.active = true;
-    saved.updatedAt = fmt(todayDate());
-    state.abilities[abilityId] = saved;
-    saveGoalsState(state);
-    renderChallengesModal();
-}
 
 
 
@@ -8840,9 +8804,10 @@ function getChallengeExerciseStats(){
 
         const effW = mode === 'bodyweight' ? bwEff + weight : weight;
         if(effW <= 0) return;
-        s.raw1RM = Math.max(s.raw1RM, estimate1RM(effW, reps));
-        const k = exId + '|' + date;
-        dayTonnages[k] = (dayTonnages[k] || 0) + effW * Math.min(reps, E1RM_CONFIG.maxRepsForVolume);
+        const rEff = repEquivalent(exId, reps);
+s.raw1RM = Math.max(s.raw1RM, estimate1RM(effW, rEff));
+const k = exId + '|' + date;
+dayTonnages[k] = (dayTonnages[k] || 0) + effW * Math.min(rEff, E1RM_CONFIG.maxRepsForVolume);
       });
     });
   });
@@ -10391,6 +10356,155 @@ body.style.opacity = '0';
 setTimeout(() => { blockCollapseState[blockId] = 'collapsed'; render(); }, 270);
 }
 
+/* ---------- Усталость мышц в карточке упражнения ---------- */
+function getFatigueLoads(){
+if(!__fatigueLoadsCache){
+__fatigueLoadsCache = computeAllMuscleLoads().loads;
+}
+return __fatigueLoadsCache;
+}
+function muscleFatigueLevel(load){
+if(load > LOAD_ORANGE) return 3; // красный
+if(load > LOAD_YELLOW) return 2; // оранжевый
+if(load > LOAD_GREEN)  return 1; // жёлтый
+return 0;                        // восстановлена
+}
+function getExerciseFatigueInfo(exId){
+const ex = EX[exId];
+if(!ex || ex.app) return null;
+const ids = getMusclesFromEx(ex).map(m => m.id);
+if(!ids.length) return null;
+const loads = getFatigueLoads();
+const levels = ids.map(id => muscleFatigueLevel(loads[id] || 0));
+const n = levels.length;
+const red = levels.filter(l => l === 3).length;
+const orange = levels.filter(l => l === 2).length;
+const yellow = levels.filter(l => l === 1).length;
+if(red === n)    return { severity:'red' };
+if(red > 0)      return { severity:'orange', reason:'hasRed' };
+if(orange === n) return { severity:'orange', reason:'allOrange' };
+if(orange > 0)   return { severity:'yellow', reason:'hasOrange' };
+if(yellow === n) return { severity:'yellow', reason:'allYellow' };
+return null;
+}
+function renderExerciseMusclesHtml(ex){
+if(!ex || !ex.muscles) return '';
+const entries = Array.isArray(ex.muscles)
+? ex.muscles.map(id => [id, null])
+: Object.entries(ex.muscles);
+if(!entries.length) return '';
+const loads = getFatigueLoads();
+const parts = entries.map(([id, pct]) => {
+const name = getMuscleName(id);
+const label = pct != null ? `${name} ${pct}%` : name;
+const lvl = muscleFatigueLevel(loads[id] || 0);
+const color = lvl === 3 ? '#e85a5a' : lvl === 2 ? '#e8a860' : lvl === 1 ? '#e8c44d' : '#7a7a7a';
+return `<span style="color:${color}${lvl > 0 ? ';font-weight:600' : ''}">${escapeHtml(label)}</span>`;
+});
+return `<div class="ex-last">${parts.join('<span style="color:#555">, </span>')}</div>`;
+}
+function renderMusclesColoredInline(ex, q){
+if(!ex || !ex.muscles) return '';
+const entries = Array.isArray(ex.muscles)
+? ex.muscles.map(id => [id, null])
+: Object.entries(ex.muscles);
+if(!entries.length) return '';
+const loads = getFatigueLoads();
+const ql = q ? String(q).toLowerCase().trim() : '';
+return entries.map(([id, pct]) => {
+const name = getMuscleName(id);
+const label = pct != null ? `${name} ${pct}%` : name;
+const lvl = muscleFatigueLevel(loads[id] || 0);
+const color = lvl === 3 ? '#e85a5a' : lvl === 2 ? '#e8a860' : lvl === 1 ? '#e8c44d' : '#7a7a7a';
+const hit = ql && label.toLowerCase().includes(ql);
+const bg = hit ? 'background:#f0c86033;border-radius:2px;padding:0 2px;' : '';
+return `<span style="color:${color};${bg}${lvl > 0 ? 'font-weight:600;' : ''}">${escapeHtml(label)}</span>`;
+}).join('<span style="color:#555">, </span>');
+}
+function renderSectionsInline(ex, q){
+const ids = getMusclesFromEx(ex).map(m => m.id);
+if(!ids.length) return '';
+const set = new Set();
+ids.forEach(mid => {
+const sec = MUSCLE_SECTION[mid];
+if(sec) set.add(t('muscle.' + sec.id));
+});
+const names = [...set];
+if(!names.length) return '';
+const ql = q ? String(q).toLowerCase().trim() : '';
+return names.map(s => {
+const hit = ql && s.toLowerCase().includes(ql);
+return hit
+? highlightMatch(s, q, '#c090e0')
+: `<span style="color:#9a8aaa">${escapeHtml(s)}</span>`;
+}).join('<span style="color:#555">, </span>');
+}
+function renderMusclesSectionsInline(ex, q){
+const mus = renderMusclesColoredInline(ex, q);
+const sec = renderSectionsInline(ex, q);
+if(!mus && !sec) return '';
+return mus + (mus && sec ? '<span style="color:#555"> · </span>' : '') + sec;
+}
+function renderFatigueWarningHtml(exId, logKey){
+const info = getExerciseFatigueInfo(exId);
+if(!info || info.severity === 'red') return '';
+if(info.severity === 'orange'){
+return `<div style="margin:4px 0 6px;padding:8px 10px;border:1px solid #8a5a2e;border-radius:8px;background:#2a1f14;color:#e8a860;font-size:11.5px;line-height:1.5">
+🟠 ${bwText('Мышцы ещё не восстановились — лучше отдохнуть.','Muscles are not recovered yet — better rest.')}
+<div><button class="mini-btn" style="margin-top:7px;padding:4px 11px;font-size:11px;background:#3a2a18;border-color:#8a5a2e;color:#e8a860" onclick="event.stopPropagation();cancelExerciseFatigue('${logKey}')">${bwText('Отменить упражнение','Cancel exercise')}</button></div>
+</div>`;
+}
+const text = info.reason === 'allYellow'
+? bwText('Все мышцы утомлены — сильная нагрузка им сейчас не нужна.','All muscles are tired — they do not need heavy load now.')
+: bwText('Часть мышц утомлена — снизь нагрузку.','Some muscles are tired — reduce the load.');
+return `<div style="margin:4px 0 6px;padding:7px 10px;border:1px solid #6d5c33;border-radius:8px;background:#26221a;color:#e8c44d;font-size:11.5px;line-height:1.5">🟡 ${text}</div>`;
+}
+function cancelExerciseFatigue(logKey){
+const name = getExerciseName(logBaseId(logKey));
+if(!confirm(bwText(`Отменить «${name}» сегодня?`,`Cancel "${name}" for today?`))) return;
+const d = fmt(currentDate), logs = store.logs;
+logs[d] = logs[d] || {};
+logs[d][logKey] = logs[d][logKey] || {};
+logs[d][logKey]._skipped = { reason: bwText('Отдых: мышцы не восстановились','Rest: muscles not recovered') };
+if(logs[d][logKey].done) delete logs[d][logKey].done;
+store.logs = logs;
+syncCreditsFromLogs();
+render();
+}
+// Автоотмена: все мышцы упражнения красные. Только сегодня, только невыполненные,
+// максимум один раз на упражнение в день (защита от повторной отмены после ↺).
+function applyFatigueAutoCancel(plan, dateStr){
+if(dateStr !== fmt(todayDate())) return false;
+const logs = store.logs;
+if(logs[dateStr] && logs[dateStr]._skip) return false;
+let changed = false;
+(plan.main || []).forEach(logKey => {
+const day = logs[dateStr] || {};
+const entry = day[logKey];
+if(entry && (entry.done || entry._skipped)) return;
+if(day._fatigueAutoCancelled && day._fatigueAutoCancelled[logKey]) return;
+const exId = logBaseId(logKey);
+const info = getExerciseFatigueInfo(exId);
+if(!info || info.severity !== 'red') return;
+const name = getExerciseName(exId);
+logs[dateStr] = logs[dateStr] || {};
+const d = logs[dateStr];
+d[logKey] = d[logKey] || {};
+d[logKey]._skipped = {
+reason: bwText(`«${name}» отменено в связи с перетреном`, `"${name}" cancelled due to overtraining`),
+auto: 'fatigue'
+};
+d._fatigueAutoCancelled = d._fatigueAutoCancelled || {};
+d._fatigueAutoCancelled[logKey] = true;
+changed = true;
+});
+if(changed){
+store.logs = logs;
+syncCreditsFromLogs();
+}
+return changed;
+}
+
 /* ---------- Training view ---------- */
 function renderExercise(logKey, log, depth = 0){
 const exId = logBaseId(logKey);
@@ -10401,8 +10515,9 @@ const isSkipped = log && log._skipped;
 const done = (log?.done && !isSkipped) ? 'done' : '';
 const checked = (log?.done && !isSkipped) ? 'checked' : '';
 const last = getLastEntryBefore(exId, dateStr);
-const musStr = muscleSummary(ex.muscles);
-const musclesHtml = musStr ? `<div class="ex-last" style="color:#7a7a7a">${escapeHtml(musStr)}</div>` : '';
+const best = getBestEntryBefore(exId, dateStr);
+const musclesHtml = renderExerciseMusclesHtml(ex);
+const fatigueHtml = (isSkipped || log?.done) ? '' : renderFatigueWarningHtml(exId, logKey);
 const markersHtml = renderMarkerChipsOnly(exId);
 const indentStyle = depth > 0 ? `margin-left:${depth * 16}px;` : '';
 const sets = (log && Number.isFinite(log._customSets) && log._customSets > 0) ? log._customSets : getExSets(exId, logKey, dateStr);
@@ -10430,7 +10545,7 @@ const setsCtrl = `<div style="display:flex;align-items:center;gap:8px;margin:0 0
 const progressHtml = computeProgressHtml(exId, log, dateStr);
 const prHtml = getPRBadgesHtml(exId, log, dateStr);
 const steady = checkSteadyAllSets(exId, log, dateStr, logKey);
-return `<div class="ex ${done}" data-ex-id="${exId}" data-log-key="${logKey}" data-flip-key="log:${logKey}" style="${indentStyle}"> ${head} ${markersHtml} <div class="ex-last">${t('train.lastTime')} ${formatSets(last)}</div> ${musclesHtml} ${wHint} <div data-progress>${progressHtml}</div> <div data-pr>${prHtml ? `<div class="pr-row">${prHtml}</div>` : ''}</div> <div data-steady>${steady ? `<div class="pr-row"><span class="pr-badge pr-max" title="${t('train.allSame')}">🎯 ${steady.count}×${steady.r}</span></div>` : ''}</div> ${setsCtrl} ${rows} </div>`;
+return `<div class="ex ${done}" data-ex-id="${exId}" data-log-key="${logKey}" data-flip-key="log:${logKey}" style="${indentStyle}"> ${head} ${markersHtml} <div class="ex-last">${t('train.lastTime')} ${formatSets(last)}</div> ${best ? `<div class="ex-last" style="color:#e4c77f">🏅 ${bwText('Лучший раз','Best')} (${best.date}): ${formatSets(best)}</div>` : ''} ${musclesHtml} ${fatigueHtml} ${wHint} <div data-progress>${progressHtml}</div> <div data-pr>${prHtml ? `<div class="pr-row">${prHtml}</div>` : ''}</div> <div data-steady>${steady ? `<div class="pr-row"><span class="pr-badge pr-max" title="${t('train.allSame')}">🎯 ${steady.count}×${steady.r}</span></div>` : ''}</div> ${setsCtrl} ${rows} </div>`;
 }
 function renderTabs(){
   const stripStyle = [
@@ -10569,6 +10684,10 @@ function fortuneMatchesFilters(id, ex) {
   const markers = fortuneState.markers;
 
   const exerciseMuscles = getMusclesFromEx(ex).map(m => m.id);
+  // Усталость
+if (fortuneState.fatigue.size > 0) {
+if (!fortuneState.fatigue.has(fortuneFatigueLevelOf(id))) return false;
+}
 
   // Части тела
   if (parts.size > 0) {
@@ -10606,27 +10725,23 @@ function fortuneMatchesFilters(id, ex) {
 // Получаем итоговый пул
 // Ручной выбор + автоматически найденные упражнения
 function getFortunePoolEntries() {
-  if (!fortuneState) return [];
-
-  const hasFilters =
-    fortuneState.parts.size > 0 ||
-    fortuneState.muscles.size > 0 ||
-    fortuneState.markers.size > 0;
-
-  return sortedExerciseEntries().filter(([id, ex]) => {
-    if (!ex) return false;
-
-    if (fortuneAlreadyAddedToday(id)) return false;
-
-    if (fortuneState.excluded.has(id)) return false;
-
-    const manuallySelected = fortuneState.manualIds.has(id);
-
-    const matchedByFilters =
-      hasFilters && fortuneMatchesFilters(id, ex);
-
-    return manuallySelected || matchedByFilters;
-  });
+if (!fortuneState) return [];
+const hasFilters =
+fortuneState.parts.size > 0 ||
+fortuneState.muscles.size > 0 ||
+fortuneState.markers.size > 0 ||
+fortuneState.fatigue.size > 0;
+const allByDefault = fortuneState.mode !== 'manual' && !hasFilters;
+return sortedExerciseEntries().filter(([id, ex]) => {
+if (!ex) return false;
+if (fortuneAlreadyAddedToday(id)) return false;
+if (fortuneState.excluded.has(id)) return false;
+if (allByDefault) return true;
+const manuallySelected = fortuneState.manualIds.has(id);
+const matchedByFilters =
+hasFilters && fortuneMatchesFilters(id, ex);
+return manuallySelected || matchedByFilters;
+});
 }
 
 
@@ -10643,6 +10758,7 @@ function openFortunePicker() {
     parts: new Set(),
     muscles: new Set(),
     markers: new Set(),
+    fatigue: new Set(),
 
     excluded: new Set(),
 
@@ -10888,6 +11004,7 @@ function fortuneClearFilters() {
   fortuneState.parts.clear();
   fortuneState.muscles.clear();
   fortuneState.markers.clear();
+  fortuneState.fatigue.clear();
   fortuneState.excluded.clear();
 
   fortuneState.results = null;
@@ -10929,21 +11046,9 @@ function renderFortuneManualList() {
   const q = fortuneState.search.toLowerCase().trim();
 
   const matches = sortedExerciseEntries().filter(([id, ex]) => {
-    if (!ex || fortuneAlreadyAddedToday(id)) return false;
-
-    if (!q) return true;
-
-    const name = String(getExerciseName(id) || ex.name || id).toLowerCase();
-
-    const markers = getExerciseMarkers(id)
-      .map(getMarkerName)
-      .join(' ')
-      .toLowerCase();
-
-    const muscles = muscleSummary(ex.muscles).toLowerCase();
-
-    return name.includes(q) || markers.includes(q) || muscles.includes(q);
-  });
+if (!ex || fortuneAlreadyAddedToday(id)) return false;
+return matchExercise(id, ex, q).ok;
+});
 
   if (!matches.length) {
     return `
@@ -10958,7 +11063,7 @@ function renderFortuneManualList() {
     const encoded = fortuneEncode(id);
 
     const name = getExerciseName(id) || ex.name || id;
-    const summary = muscleSummary(ex.muscles);
+     const musclesInline = renderMusclesSectionsInline(ex, q);
 
     return `
       <label style="
@@ -10981,13 +11086,13 @@ function renderFortuneManualList() {
         >
 
         <span style="flex:1;font-size:13px">
-          ${escapeHtml(name)}
+          ${fortuneFatigueDot(id)}${escapeHtml(name)}
 
-          ${summary ? `
-            <span style="display:block;color:#777;font-size:11px;margin-top:3px">
-              ${escapeHtml(summary)}
-            </span>
-          ` : ''}
+                 ${musclesInline ? `
+         <span style="display:block;font-size:11px;margin-top:3px">
+           ${musclesInline}
+         </span>
+       ` : ''}
         </span>
 
       </label>
@@ -10995,190 +11100,205 @@ function renderFortuneManualList() {
   }).join('');
 }
 
+// Уровень усталости упражнения = самая уставшая его мышца (0..3)
+function fortuneFatigueLevelOf(exId){
+const ex = EX[exId];
+if(!ex) return 0;
+const loads = getFatigueLoads();
+let max = 0;
+getMusclesFromEx(ex).forEach(({ id }) => {
+const lvl = muscleFatigueLevel(loads[id] || 0);
+if(lvl > max) max = lvl;
+});
+return max;
+}
+function fortuneFatigueDot(exId){
+const lvl = fortuneFatigueLevelOf(exId);
+if(!lvl) return '';
+const colors = { 1:'#e8c44d', 2:'#e8a860', 3:'#e85a5a' };
+const titles = {
+1: bwText('Лёгкая усталость','Light fatigue'),
+2: bwText('Сильная усталость','High fatigue'),
+3: bwText('Перетрен','Overtrained')
+};
+return `<span title="${titles[lvl]}" style="color:${colors[lvl]};margin-right:5px">●</span>`;
+}
+// Блок выбора усталости — часть панели «Фильтры»
+function renderFortuneFatigueCards(){
+const defs = [
+{ lvl:0, color:'#6ab06a', bd:'#3a6a3a', bg:'#162416', title:bwText('🟢 Свежие','🟢 Fresh'), hint:bwText('мышцы восстановлены — можно грузить','recovered — ready for load') },
+{ lvl:1, color:'#e8c44d', bd:'#6d5c33', bg:'#26221a', title:bwText('🟡 Лёгкая усталость','🟡 Light fatigue'), hint:bwText('лучше лёгкая работа','keep it light') },
+{ lvl:2, color:'#e8a860', bd:'#8a5a2e', bg:'#2a1f14', title:bwText('🟠 Сильная усталость','🟠 High fatigue'), hint:bwText('желателен отдых','rest preferred') },
+{ lvl:3, color:'#e85a5a', bd:'#7a3030', bg:'#2a1616', title:bwText('🔴 Перетрен','🔴 Overtrained'), hint:bwText('тренировать не стоит','do not train') }
+];
+const counts = [0,0,0,0];
+sortedExerciseEntries().forEach(([id, ex]) => {
+if(!ex || fortuneAlreadyAddedToday(id)) return;
+counts[fortuneFatigueLevelOf(id)]++;
+});
+const cards = defs.map(d => {
+const on = fortuneState.fatigue.has(d.lvl);
+return `
+<label style="display:flex;align-items:center;gap:9px;padding:9px 11px;margin-bottom:6px;border-radius:8px;cursor:pointer;border:1px solid ${on ? d.bd : '#303030'};background:${on ? d.bg : '#141414'}">
+<input type="checkbox" ${on ? 'checked' : ''} onchange="fortuneToggleFilter('fatigue',${d.lvl},this.checked)">
+<span style="flex:1;min-width:0">
+<strong style="display:block;font-size:13px;color:${on ? d.color : '#ddd'}">${d.title}</strong>
+<span style="display:block;font-size:11px;color:#888;margin-top:2px">${d.hint}</span>
+</span>
+<span style="font-size:12px;font-weight:700;color:${d.color}">${counts[d.lvl]}</span>
+</label>`;
+}).join('');
+return `
+<div class="ex" style="margin:10px 0">
+<strong>${bwText('Усталость мышц','Muscle fatigue')}</strong>
+<div style="font-size:11px;color:#888;line-height:1.5;margin:6px 0 10px">
+${bwText('Уровень упражнения — по самой уставшей его мышце.','Exercise level = its most fatigued muscle.')}
+</div>
+${cards}
+</div>`;
+}
 
 // Фильтры по частям тела, мышцам и маркерам
 function renderFortuneFilters() {
-  if (!fortuneState) return '';
-
-  const partsHtml = MUSCLES.map(cat => {
-    const checked = fortuneState.parts.has(cat.id);
-
+if (!fortuneState) return '';
+const hasAny =
+fortuneState.parts.size > 0 ||
+fortuneState.muscles.size > 0 ||
+fortuneState.markers.size > 0 ||
+fortuneState.fatigue.size > 0;
+const defaultNote = hasAny ? '' : `
+<div style="font-size:11.5px;color:#9fd89f;line-height:1.5;margin:0 0 10px;padding:8px 10px;border:1px solid #3a6a3a;border-radius:8px;background:#162414">
+${bwText('Ничего не выбрано — в пул попадают все упражнения.','Nothing selected — every exercise goes into the pool.')}
+</div>`;
+const partsHtml = MUSCLES.map(cat => {
+const checked = fortuneState.parts.has(cat.id);
+return `
+  <label style="display:flex;gap:8px;padding:5px;font-size:13px">
+    <input
+      type="checkbox"
+      ${checked ? 'checked' : ''}
+      onchange="fortuneToggleFilter('parts','${cat.id}',this.checked)"
+    >
+    ${fortuneBodyPartName(cat.id)}
+  </label>
+`;
+}).join('');
+const musclesHtml = MUSCLES.map(cat => `
+<div style="margin-bottom:12px">
+<strong style="font-size:12px;color:#999">
+${fortuneBodyPartName(cat.id)}
+</strong>
+  <div style="
+     display:grid;
+     grid-template-columns:repeat(auto-fit,minmax(175px,1fr));
+     gap:3px 8px;
+     margin-top:5px;
+   ">
+     ${cat.groups.map(g => `
+       <label style="display:flex;gap:7px;padding:4px;font-size:12px">
+         <input
+           type="checkbox"
+           ${fortuneState.muscles.has(g.id) ? 'checked' : ''}
+           onchange="fortuneToggleFilter('muscles','${g.id}',this.checked)"
+         >
+         ${escapeHtml(getMuscleName(g.id))}
+       </label>
+     `).join('')}
+   </div>
+ </div>
+`).join('');
+const allMarkers = getAllUsedMarkers();
+const markersHtml = allMarkers.length
+? allMarkers.map(marker => {
+const encoded = fortuneEncode(marker);
+const checked = fortuneState.markers.has(marker);
     return `
-      <label style="display:flex;gap:8px;padding:5px;font-size:13px">
-        <input
-          type="checkbox"
-          ${checked ? 'checked' : ''}
-          onchange="fortuneToggleFilter('parts','${cat.id}',this.checked)"
-        >
-        ${fortuneBodyPartName(cat.id)}
-      </label>
-    `;
-  }).join('');
-
-  const musclesHtml = MUSCLES.map(cat => `
-    <div style="margin-bottom:12px">
-      <strong style="font-size:12px;color:#999">
-        ${fortuneBodyPartName(cat.id)}
-      </strong>
-
-      <div style="
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(175px,1fr));
-        gap:3px 8px;
-        margin-top:5px;
-      ">
-        ${cat.groups.map(g => `
-          <label style="display:flex;gap:7px;padding:4px;font-size:12px">
-            <input
-              type="checkbox"
-              ${fortuneState.muscles.has(g.id) ? 'checked' : ''}
-              onchange="fortuneToggleFilter('muscles','${g.id}',this.checked)"
-            >
-            ${escapeHtml(getMuscleName(g.id))}
-          </label>
-        `).join('')}
-      </div>
-    </div>
-  `).join('');
-
-  const allMarkers = getAllUsedMarkers();
-
-  const markersHtml = allMarkers.length
-    ? allMarkers.map(marker => {
-        const encoded = fortuneEncode(marker);
-        const checked = fortuneState.markers.has(marker);
-
-        return `
-          <label style="
-            display:inline-flex;
-            align-items:center;
-            gap:6px;
-            background:#222;
-            border:1px solid #383838;
-            border-radius:6px;
-            padding:6px 9px;
-            margin:3px;
-            font-size:12px;
-          ">
-            <input
-              type="checkbox"
-              ${checked ? 'checked' : ''}
-              onchange="fortuneToggleFilter('markers',decodeURIComponent('${encoded}'),this.checked)"
-            >
-            ${escapeHtml(getMarkerName(marker))}
-          </label>
-        `;
-      }).join('')
-    : `<div style="color:#777;font-size:12px">—</div>`;
-
-  return `
-    <div class="ex" style="margin:10px 0">
-
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong>${fortuneText('bodyParts')}</strong>
-      </div>
-
-      <div style="
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
-        gap:2px;
-        margin-top:8px;
-      ">
-        ${partsHtml}
-      </div>
-
-    </div>
-
-    <div class="ex" style="margin:10px 0">
-
-      <strong>${fortuneText('muscles')}</strong>
-
-      <div
-  id="fortune-muscles-scroll"
-  style="max-height:240px;overflow-y:auto;margin-top:10px"
->
-  ${musclesHtml}
+       <label style="
+         display:inline-flex;
+         align-items:center;
+         gap:6px;
+         background:#222;
+         border:1px solid #383838;
+         border-radius:6px;
+         padding:6px 9px;
+         margin:3px;
+         font-size:12px;
+       ">
+         <input
+           type="checkbox"
+           ${checked ? 'checked' : ''}
+           onchange="fortuneToggleFilter('markers',decodeURIComponent('${encoded}'),this.checked)"
+         >
+         ${escapeHtml(getMarkerName(marker))}
+       </label>
+     `;
+   }).join('')
+ : `<div style="color:#777;font-size:12px">—</div>`;
+return `
+${defaultNote}
+${renderFortuneFatigueCards()}
+<div class="ex" style="margin:10px 0">
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <strong>${fortuneText('bodyParts')}</strong>
+  </div>
+  <div style="
+    display:grid;
+    grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
+    gap:2px;
+    margin-top:8px;
+  ">
+    ${partsHtml}
+  </div>
 </div>
-
-    </div>
-
-    <div class="ex" style="margin:10px 0">
-
-      <strong>${fortuneText('markers')}</strong>
-
-      <div style="display:flex;flex-wrap:wrap;margin-top:8px">
-        ${markersHtml}
-      </div>
-
-    </div>
-
-    <div style="font-size:11px;color:#888;line-height:1.5;margin-top:8px">
-      ${fortuneText('filterHint')}
-    </div>
-
-    <button class="mini-btn"
-      style="margin-top:10px"
-      onclick="fortuneClearFilters()">
-      ${fortuneText('clearFilters')}
-    </button>
-  `;
+<div class="ex" style="margin:10px 0">
+  <strong>${fortuneText('muscles')}</strong>
+  <div
+id="fortune-muscles-scroll"
+style="max-height:240px;overflow-y:auto;margin-top:10px"
+>
+${musclesHtml}
+</div>
+</div>
+<div class="ex" style="margin:10px 0">
+  <strong>${fortuneText('markers')}</strong>
+  <div style="display:flex;flex-wrap:wrap;margin-top:8px">
+    ${markersHtml}
+  </div>
+</div>
+<div style="font-size:11px;color:#888;line-height:1.5;margin-top:8px">
+  ${fortuneText('filterHint')}
+</div>
+<button class="mini-btn"
+  style="margin-top:10px"
+  onclick="fortuneClearFilters()">
+  ${fortuneText('clearFilters')}
+</button>
+`;
 }
 
 
 // Отображение выбранного источника
 function renderFortuneSource() {
-  if (!fortuneState) return '';
-
-  const manualActive = fortuneState.mode === 'manual';
-  const filtersActive = fortuneState.mode === 'filters';
-
-  return `
-    <div style="display:flex;gap:8px;margin-bottom:10px">
-
-      <button
-        class="mini-btn"
-        style="
-          flex:1;
-          background:${manualActive ? '#2a5a2a' : '#252525'};
-          border-color:${manualActive ? '#4a8a4a' : '#444'};
-        "
-        onclick="fortuneSetMode('manual')">
-        ${fortuneText('manual')}
-      </button>
-
-      <button
-        class="mini-btn"
-        style="
-          flex:1;
-          background:${filtersActive ? '#2a5a2a' : '#252525'};
-          border-color:${filtersActive ? '#4a8a4a' : '#444'};
-        "
-        onclick="fortuneSetMode('filters')">
-        ${fortuneText('filters')}
-      </button>
-
-    </div>
-
-    ${manualActive ? `
-      <div class="ex" style="margin:0 0 8px">
-        <strong>${fortuneText('available')}</strong>
-
-        <input
-          type="text"
-          class="form-input"
-          value="${escapeHtml(fortuneState.search)}"
-          placeholder="${fortuneText('search')}"
-          oninput="fortuneSearchChanged(this.value)"
-          style="margin-top:10px"
-        >
-
-        <div id="fortune-manual-list"
-          style="max-height:260px;overflow-y:auto;margin-top:10px">
-          ${renderFortuneManualList()}
-        </div>
-      </div>
-    ` : renderFortuneFilters()}
-  `;
+if (!fortuneState) return '';
+const mode = fortuneState.mode;
+const btn = (m, label) => `
+<button class="mini-btn"
+style="flex:1;min-width:0;background:${mode === m ? '#2a5a2a' : '#252525'};border-color:${mode === m ? '#4a8a4a' : '#444'}"
+onclick="fortuneSetMode('${m}')">${label}</button>`;
+const body = mode === 'manual' ? `
+<div class="ex" style="margin:0 0 8px">
+<strong>${fortuneText('available')}</strong>
+<input type="text" class="form-input" value="${escapeHtml(fortuneState.search)}" placeholder="${fortuneText('search')}" oninput="fortuneSearchChanged(this.value)" style="margin-top:10px">
+<div id="fortune-manual-list" style="max-height:260px;overflow-y:auto;margin-top:10px">
+${renderFortuneManualList()}
+</div>
+</div>` : renderFortuneFilters();
+return `
+<div style="display:flex;gap:8px;margin-bottom:10px">
+${btn('manual', fortuneText('manual'))}
+${btn('filters', fortuneText('filters'))}
+</div>
+${body}`;
 }
 
 
@@ -11212,7 +11332,7 @@ function renderFortunePool() {
                 font-size:12px;
               ">
                 <span style="flex:1">
-                  ${escapeHtml(getExerciseName(id) || ex.name || id)}
+                  ${fortuneFatigueDot(id)}${escapeHtml(getExerciseName(id) || ex.name || id)}
                 </span>
 
                 <button
@@ -11621,11 +11741,7 @@ function renderAdHocList() {
       ? highlightMatch(name, q, '#f0c860')
       : escapeHtml(name);
 
-    const muscleHtml = info.muscleNames.map(m => {
-      return match.byMuscle
-        ? highlightMatch(m, q, '#7cc0e8')
-        : escapeHtml(m);
-    }).join(', ');
+     const muscleHtml = renderMusclesColoredInline(ex, q);
 
     const sectionHtml = info.sectionNames.map(s => {
       return match.bySection
@@ -11714,7 +11830,8 @@ function renderAdHocExercise(logKey, log) {
 function renderToday(){
   const dow=currentDate.getDay();
   const plan=getPlan(currentDate);
-  const dayLog=store.logs[fmt(currentDate)]||{};
+applyFatigueAutoCancel(plan, fmt(currentDate));
+const dayLog=store.logs[fmt(currentDate)]||{};
   const skipped=!!dayLog._skip;
   const isToday=fmt(currentDate)===fmt(todayDate());
   let html=renderTabs();
@@ -12162,16 +12279,6 @@ function unskipHistoryDay(dateStr){
 }
 
 /* ---------- Search view ---------- */
-function exerciseMatchesQuery(id, ex, q){
-  if(!q) return true;
-  const ql = q.toLowerCase();
-  if(getExerciseName(id).toLowerCase().includes(ql)) return true;
-  const markers = getExerciseMarkers(id);
-  if(markers.some(m => m.toLowerCase().includes(ql))) return true;
-  const msum = muscleSummary(ex.muscles) || '';
-  if(msum.toLowerCase().includes(ql)) return true;
-  return false;
-}
 function renderSearch(){
   let html = renderTabs();
   html += `<div class="header"><span>${t('search.title')}</span></div>`;
@@ -12185,7 +12292,7 @@ function renderSearchResults(){
     if(!el) return;
     const q = searchQuery.toLowerCase().trim();
     if(!q){ el.innerHTML = `<div class="ex" style="color:#777">${t('search.enter')}</div>`; return; }
-    const matches = sortedExerciseEntries().filter(([id,ex]) => exerciseMatchesQuery(id, ex, q));
+    const matches = sortedExerciseEntries().filter(([id,ex]) => matchExercise(id, ex, q).ok);
     if(!matches.length){
         el.innerHTML = `<div style="padding:14px;color:#666;text-align:center">${t('train.notFound')}</div>`;
         return;
@@ -12209,8 +12316,8 @@ function renderSearchResults(){
         html+=`<div class="ex ex-link" onclick="openExerciseStats('${id}')">`;
         html+=`<div class="hist-row" style="margin-bottom:2px"> <strong style="flex:1">${escapeHtml(getExerciseName(id))}</strong> ${isCustom ?`<button class="del-btn" title="${t('search.deleteEx')}" onclick="event.stopPropagation();deleteCustom('${id}')">✕</button>`: ''} </div>`;
         html+=`<div onclick="event.stopPropagation()">${renderMarkerCells(id, {q: q, marginTop: false})}</div>`;
-        const msum = muscleSummary(ex.muscles);
-        if(msum){ html+=`<div class="ex-last" style="color:#666">${escapeHtml(msum)}</div>`; }
+        const muscInline = renderMusclesSectionsInline(ex, q);
+if(muscInline){ html += `<div class="ex-last">${muscInline}</div>`; }
         if(!entries.length){
             html += `<div class="ex-last">${t('search.noRecords')}</div>`;
         } else {
@@ -12507,25 +12614,7 @@ function countExercisePRs(exId){
     });
     return { w, r, s };
 }
-function renderBars(items,opts={}){
-  if(!items.length)return `<div class="ex" style="color:#666">${t('stats.noData')}</div>`;
-  const max=Math.max(...items.map(i=>i.value),1);
-  const color=opts.color||'linear-gradient(180deg,#4a8,#2a5)';
-  let html='<div class="bars">';
-  items.forEach(it=>{
-    const h=Math.max(2,(it.value/max)*120);
-    const label=it.label||'';
-    const value=it.value>0?(opts.fmt?opts.fmt(it.value):it.value):'';
-    const title=it.title||`${label}: ${it.value}`;
-    html+=`<div class="bar-col" title="${escapeHtml(title)}">
-      <div class="bar-val">${value}</div>
-      <div class="bar" style="height:${h}px;background:${color}"></div>
-      <div class="bar-label">${label}</div>
-    </div>`;
-  });
-  html+='</div>';
-  return html;
-}
+
 
 /* ============================================================
    ГРАФИКИ СТАТИСТИКИ — общий движок
@@ -13301,39 +13390,47 @@ function exportTrainChartCsv(id){
 
 /* ---------- Сбор данных ---------- */
 function collectVolumeChartData(){
-    const logs = store.logs || {};
-    const days = {};
-    Object.keys(logs).forEach(date => {
+  const logs = store.logs || {};
+  const days = {};
+  Object.keys(logs).forEach(date => {
     const dayLog = logs[date];
     if(!dayLog || dayLog._skip) return;
     const ton = dayTonnage(dayLog, date);
     let reps = 0;
     Object.entries(dayLog).forEach(([k, e]) => {
-    if(k.startsWith('_') || !e || !e.done || e._skipped) return;
-    const ex = EX[logBaseId(k)];
-    if(!ex || ex.app) return;
-    (e.sets || []).forEach(s => {
-    const r = parseFloat(s && s.r) || 0;
-    if(r > 0) reps += r;
-    });
+      if(k.startsWith('_') || !e || !e.done || e._skipped) return;
+      const exId = logBaseId(k);
+      const ex = EX[exId];
+      if(!ex || ex.app) return;
+      (e.sets || []).forEach(s => {
+        if(!s) return;
+        const rRaw = parseFloat(s.r) || 0;
+        if(rRaw <= 0) return;
+        reps += repEquivalent(exId, rRaw);
+      });
     });
     if(ton.sets <= 0 && reps <= 0) return;
-    days[date] = { tonnage: ton.tonnage, sets: ton.sets, reps, training: 1 };
-    });
-    return {
+    days[date] = {
+      tonnage: ton.tonnage,
+      sets: ton.sets,
+      reps: Math.round(reps),
+      training: 1
+    };
+  });
+  return {
     dates: Object.keys(days).sort(),
     days,
     series: [
-    { key:'tonnage', agg:'sum', color:TRAIN_CHART_COLORS[0], dash:TRAIN_CHART_DASHES[0],
-    labelKey:'sTonnage', unitKey:'uKg' },
-    { key:'sets', agg:'sum', color:TRAIN_CHART_COLORS[1], dash:TRAIN_CHART_DASHES[1],
-    labelKey:'sSets', unitKey:'uSets' },
-    { key:'reps', agg:'sum', color:TRAIN_CHART_COLORS[2], dash:TRAIN_CHART_DASHES[2],
-    labelKey:'sReps', unitKey:'uReps' },
-    { key:'training', agg:'sum', granOnly:'week', color:TRAIN_CHART_COLORS[3], dash:TRAIN_CHART_DASHES[3],
-    labelKey:'sTrainingDays', shortKey:'sDaysShort', unitKey:'uDays' }
+      { key:'tonnage', agg:'sum', color:TRAIN_CHART_COLORS[0], dash:TRAIN_CHART_DASHES[0],
+        labelKey:'sTonnage', unitKey:'uKg' },
+      { key:'sets', agg:'sum', color:TRAIN_CHART_COLORS[1], dash:TRAIN_CHART_DASHES[1],
+        labelKey:'sSets', unitKey:'uSets' },
+      { key:'reps', agg:'sum', color:TRAIN_CHART_COLORS[2], dash:TRAIN_CHART_DASHES[2],
+        labelKey:'sReps', unitKey:'uReps' },
+      { key:'training', agg:'sum', granOnly:'week', color:TRAIN_CHART_COLORS[3], dash:TRAIN_CHART_DASHES[3],
+        labelKey:'sTrainingDays', shortKey:'sDaysShort', unitKey:'uDays' }
     ]
-    };
+  };
 }
 
 function collectMuscleChartData(){
@@ -13395,66 +13492,74 @@ unit: t('common.kg')
 }
 
 function collectExerciseChartData(exId){
-const logs = store.logs || {};
-const ex = EX[exId];
-const mode = getWeightMode(exId);
-const wMult = mode === 'one' ? 2 : 1;
-const days = {};
-let anyWeight = false;
-Object.keys(logs).forEach(date => {
-const dayLog = logs[date];
-if(!dayLog) return;
-// Вес тела берём на дату тренировки, а не один раз на весь график
-const bwEff = getEffectiveBodyWeight(ex, exId, date);
-let maxW = 0, bestReps = 0, ton = 0, sets = 0, e1rm = 0;
-Object.entries(dayLog).forEach(([k, e]) => {
-if(k.startsWith('_') || !e || !e.done || e._skipped) return;
-if(logBaseId(k) !== exId) return;
-(e.sets || []).forEach(s => {
-if(!s) return;
-const r = parseFloat(s.r) || 0;
-if(r <= 0) return;
-const w = Math.max(0, parseFloat(s.w) || 0);
-sets++;
-if(w > maxW) maxW = w;
-if(w > 0) anyWeight = true;
-if(r > bestReps) bestReps = r;
-const effW = mode === 'bodyweight' ? bwEff + w : w;
-ton += effW * r * wMult;
-const est = typeof estimate1RM === 'function'
-? estimate1RM(effW, r) * wMult
-: effW * (1 + Math.min(r, 30) / 30) * wMult;
-if(est > e1rm) e1rm = est;
-});
-});
-if(sets <= 0) return;
-days[date] = {
-weight: Math.round(maxW * 10) / 10,
-e1rm: Math.round(e1rm * 10) / 10,
-tonnage: Math.round(ton),
-reps: bestReps,
-sets
-};
-});
-const series = [];
-if(anyWeight){
-series.push({
-key:'weight', agg:'max', color:TRAIN_CHART_COLORS[0], dash:TRAIN_CHART_DASHES[0],
-labelKey: mode === 'bodyweight' ? 'sMaxAdded' : 'sMaxWeight',
-shortKey:'sWeightShort', unitKey:'uKg'
-});
-}
-series.push(
-{ key:'e1rm', agg:'max', color:TRAIN_CHART_COLORS[4], dash:TRAIN_CHART_DASHES[1],
-labelKey:'s1rm', shortKey:'s1rmShort', unitKey:'uKg' },
-{ key:'tonnage', agg:'sum', color:TRAIN_CHART_COLORS[1], dash:TRAIN_CHART_DASHES[2],
-labelKey:'sTonnage', unitKey:'uKg' },
-{ key:'reps', agg:'max', color:TRAIN_CHART_COLORS[2], dash:TRAIN_CHART_DASHES[3],
-labelKey:'sBestSet', shortKey:'mBestSet', unitKey:'uReps' },
-{ key:'sets', agg:'sum', color:TRAIN_CHART_COLORS[3], dash:TRAIN_CHART_DASHES[4],
-labelKey:'sSetsPerSession', shortKey:'sSets', unitKey:'uSets' }
-);
-return { dates: Object.keys(days).sort(), days, series };
+  const logs = store.logs || {};
+  const ex = EX[exId];
+  const mode = getWeightMode(exId);
+  const wMult = mode === 'one' ? 2 : 1;
+  const isBW = mode === 'bodyweight';
+  const days = {};
+  let anyWeight = false;
+  Object.keys(logs).forEach(date => {
+    const dayLog = logs[date];
+    if(!dayLog) return;
+    // Вес тела берём на дату тренировки, а не один раз на весь график
+    const bwEff = getEffectiveBodyWeight(ex, exId, date);
+    let maxW = 0, bestReps = 0, ton = 0, sets = 0, e1rm = 0;
+    Object.entries(dayLog).forEach(([k, e]) => {
+      if(k.startsWith('_') || !e || !e.done || e._skipped) return;
+      if(logBaseId(k) !== exId) return;
+      (e.sets || []).forEach(s => {
+        if(!s) return;
+        const r = parseFloat(s.r) || 0;
+        if(r <= 0) return;
+        const w = Math.max(0, parseFloat(s.w) || 0);
+        sets++;
+        if(w > maxW) maxW = w;
+        if(w > 0) anyWeight = true;
+        if(r > bestReps) bestReps = r;
+        const effW = isBW ? bwEff + w : w;
+        ton += effW * r * wMult;
+        const est = typeof estimate1RM === 'function'
+          ? estimate1RM(effW, r) * wMult
+          : effW * (1 + Math.min(r, 30) / 30) * wMult;
+        // Для своего веса показываем 1ПМ в дополнительном весе:
+        // вычитаем долю веса тела, действовавшую на эту дату.
+        const shown = isBW ? Math.max(0, est - bwEff) : est;
+        if(shown > e1rm) e1rm = shown;
+      });
+    });
+    if(sets <= 0) return;
+    days[date] = {
+      weight: Math.round(maxW * 10) / 10,
+      e1rm: Math.round(e1rm * 10) / 10,
+      tonnage: Math.round(ton),
+      reps: bestReps,
+      sets
+    };
+  });
+  const series = [];
+  if(anyWeight){
+    series.push({
+      key:'weight', agg:'max', color:TRAIN_CHART_COLORS[0], dash:TRAIN_CHART_DASHES[0],
+      labelKey: isBW ? 'sMaxAdded' : 'sMaxWeight',
+      shortKey:'sWeightShort', unitKey:'uKg'
+    });
+  }
+  series.push(
+    isBW
+      ? { key:'e1rm', agg:'max', color:TRAIN_CHART_COLORS[4], dash:TRAIN_CHART_DASHES[1],
+          label: bwText('1ПМ (доп. вес)','1RM (added weight)'),
+          short: bwText('1ПМ доп.','1RM added'), unitKey:'uKg' }
+      : { key:'e1rm', agg:'max', color:TRAIN_CHART_COLORS[4], dash:TRAIN_CHART_DASHES[1],
+          labelKey:'s1rm', shortKey:'s1rmShort', unitKey:'uKg' },
+    { key:'tonnage', agg:'sum', color:TRAIN_CHART_COLORS[1], dash:TRAIN_CHART_DASHES[2],
+      labelKey:'sTonnage', unitKey:'uKg' },
+    { key:'reps', agg:'max', color:TRAIN_CHART_COLORS[2], dash:TRAIN_CHART_DASHES[3],
+      labelKey:'sBestSet', shortKey:'mBestSet', unitKey:'uReps' },
+    { key:'sets', agg:'sum', color:TRAIN_CHART_COLORS[3], dash:TRAIN_CHART_DASHES[4],
+      labelKey:'sSetsPerSession', shortKey:'sSets', unitKey:'uSets' }
+  );
+  return { dates: Object.keys(days).sort(), days, series };
 }
 
 /* ---------- Панели для экранов ---------- */
@@ -13942,6 +14047,30 @@ let tutorialState = {
   backupView: null, // <-- ДОБАВЛЕНО
 };
 
+// Защита от двойного advanceTutorial: клик по <label> + синтетический клик по <input>
+let __tutorialAdvanceTimer = null;
+
+function cancelTutorialAdvance(){
+  if (__tutorialAdvanceTimer !== null){
+    clearTimeout(__tutorialAdvanceTimer);
+    __tutorialAdvanceTimer = null;
+  }
+}
+
+function scheduleTutorialAdvance(step, delay, before){
+  if (!tutorialState.active || !step) return;
+  if (__tutorialAdvanceTimer !== null) return;   // переход уже запланирован
+  const idx = tutorialState.step;
+  __tutorialAdvanceTimer = setTimeout(() => {
+    __tutorialAdvanceTimer = null;
+    if (!tutorialState.active) return;
+    if (tutorialState.step !== idx) return;      // шаг уже сменился
+    if (TUTORIAL_STEPS[idx] !== step) return;
+    if (typeof before === 'function') before();
+    advanceTutorial();
+  }, delay);
+}
+
 const TUTORIAL_STEPS = [
     {
     title: t('tutorial.welcome'),
@@ -14004,12 +14133,12 @@ const TUTORIAL_STEPS = [
     id: 's7',
     title: t('tutorial.s7_title'),
     text: t('tutorial.s7_text'),
-    selector: "input[id$='Sets']",
+    selector: "#peSets",
     action: "custom",
     arrow: "right",
     noRender: true,
     validate: () => {
-    const input = document.querySelector("input[id$='Sets']");
+    const input = document.getElementById('peSets');
     return input && input.value === '3';
     },
     },
@@ -14679,6 +14808,7 @@ function positionTutorialCallout(tooltip, target, step, animate = true) {
 
 function showTutorialStep() {
   if (!tutorialState.active) return;
+  cancelTutorialAdvance();          // <-- добавить
   applyTutorialBlockStyle();
   const step = TUTORIAL_STEPS[tutorialState.step];
   if (!step) return;
@@ -14817,7 +14947,7 @@ if (step.selector === "#addExistingSearch") {
   el.focus();
   el.value = '';
   setTimeout(() => {
-    el.value = 'отжим';
+    el.value = getLang() === 'ru' ? 'отжим' : 'push';
     el.dispatchEvent(new Event('input', { bubbles: true }));
   }, 300);
 }
@@ -14889,6 +15019,7 @@ if (modal) modal.remove();
 
 function advanceTutorial() {
   if (!tutorialState.active) return;
+  cancelTutorialAdvance();          // <-- добавить
   const step = TUTORIAL_STEPS[tutorialState.step];
 
   if (step.validate && !step.validate()) return;
@@ -14931,6 +15062,7 @@ document.querySelectorAll('.tutorial-highlight')
 }
 
 function finishTutorial() {
+  cancelTutorialAdvance();          // <-- добавить
   tutorialState.active = false;
 
   // Убираем все элементы обучения
@@ -15194,30 +15326,44 @@ alert(t('settings.weightInvalid'));
 ============================================================ */
 const PROPORTION_COEF = {
   // Руки
-  biceps:{k:1.00,tier:'main'}, triceps:{k:0.95,tier:'main'},
-  brachialis:{k:1.50,tier:'main'}, brachioradialis:{k:2.15,tier:'main'},
+  biceps:{k:1.00,tier:'main'},          // S 1.00
+  triceps:{k:0.90,tier:'main'},         // S 1.10
+  brachialis:{k:1.30,tier:'main'},      // S 0.77  (было 1.50 — ложный лидер)
+  brachioradialis:{k:1.60,tier:'main'}, // S 0.63  (было 2.15 — ложный лидер)
   coracobrachialis:{k:2.60,tier:'small'},
   // Спина
-  lats:{k:0.79,tier:'main'}, traps:{k:0.67,tier:'main'},
-  rhomboids:{k:1.15,tier:'main'}, levator_scapulae:{k:1.35,tier:'main'},
-  erectors:{k:0.71,tier:'main'}, ql:{k:1.50,tier:'main'},
-  teres:{k:1.65,tier:'main'},
+  lats:{k:0.78,tier:'main'},            // S 1.28
+  traps:{k:0.67,tier:'main'},           // S 1.50
+  rhomboids:{k:1.15,tier:'main'},       // S 0.87
+  levator_scapulae:{k:1.35,tier:'main'},// S 0.74
+  erectors:{k:0.74,tier:'main'},        // S 1.35 (тяга 1.25× приседа)
+  ql:{k:1.50,tier:'main'},              // S 0.67
+  teres:{k:1.40,tier:'main'},           // S 0.71  (было 1.65 — ложный лидер)
   // Грудь
-  pectoralis_major:{k:0.88,tier:'main'}, pectoralis_minor:{k:2.20,tier:'small'},
-  serratus:{k:1.45,tier:'main'}, intercostals:{k:5.00,tier:'small'},
+  pectoralis_major:{k:0.90,tier:'main'},// S 1.11 (жим 0.78 приседа)
+  pectoralis_minor:{k:2.20,tier:'small'},
+  serratus:{k:1.45,tier:'main'},        // S 0.69
+  intercostals:{k:5.00,tier:'small'},
   // Плечи
-  front_delts:{k:1.25,tier:'main'}, side_delts:{k:2.20,tier:'main'},
-  rear_delts:{k:1.75,tier:'main'}, rotator_cuff:{k:5.90,tier:'small'},
+  front_delts:{k:1.28,tier:'main'},     // S 0.78
+  side_delts:{k:2.20,tier:'main'},      // S 0.45
+  rear_delts:{k:1.75,tier:'main'},      // S 0.57
+  rotator_cuff:{k:5.90,tier:'small'},   // ER ≈ 0.1 жима
   // Ноги
-  quads:{k:0.86,tier:'main'}, glutes:{k:0.77,tier:'main'},
-  hamstrings:{k:0.89,tier:'main'}, adductors:{k:1.05,tier:'main'},
-  abductors:{k:1.35,tier:'main'}, calves:{k:0.64,tier:'main'},
+  quads:{k:0.86,tier:'main'},           // S 1.16
+  glutes:{k:0.77,tier:'main'},          // S 1.30
+  hamstrings:{k:0.90,tier:'main'},      // S 1.11 (РТ, не сгибание колена)
+  adductors:{k:1.05,tier:'main'},       // S 0.95
+  abductors:{k:1.35,tier:'main'},       // S 0.74 (ABD/ADD≈0.75)
+  calves:{k:0.64,tier:'main'},          // S 1.56
   foot:{k:1.40,tier:'small'},
   // Кор
-  rectus_abdominis:{k:1.75,tier:'main'}, obliques:{k:1.70,tier:'main'},
-  iliopsoas:{k:3.50,tier:'main'}, transverse:{k:3.75,tier:'small'},
+  rectus_abdominis:{k:1.70,tier:'main'},// S 0.59
+  obliques:{k:1.70,tier:'main'},        // S 0.59
+  iliopsoas:{k:3.50,tier:'main'},       // S 0.29
+  transverse:{k:3.75,tier:'small'},
   pelvic_floor:{k:4.00,tier:'small'},
-  // Предплечья и кисть
+  // Предплечья и кисть (мелкие — без изменений)
   fcr:{k:1.70,tier:'main'}, fcu:{k:1.70,tier:'main'},
   fds:{k:1.35,tier:'main'}, fdp:{k:1.35,tier:'main'},
   ecrl:{k:5.60,tier:'small'}, ecrb:{k:6.10,tier:'small'}, ecu:{k:5.00,tier:'small'},
@@ -15231,8 +15377,9 @@ const PROPORTION_COEF = {
   opponens_digiti_minimi:{k:15.0,tier:'small'},
   lumbricals:{k:20.0,tier:'small'}, interossei:{k:13.0,tier:'small'},
   // Шея
-  scm:{k:9.00,tier:'small'}, scalenes:{k:7.50,tier:'small'},
-  neck_extensors:{k:7.50,tier:'small'},
+  scm:{k:9.00,tier:'small'},
+  scalenes:{k:7.50,tier:'small'},
+  neck_extensors:{k:6.50,tier:'small'}, // разгиб/сгиб шеи ≈ 1.4 (было 1.2)
 };
 
 // Фиксированная погрешность модели. Не настраивается пользователем.
@@ -15243,23 +15390,11 @@ const PROPORTION_TARGET_REPS = 12;
 // Старая настройка погрешности больше не используется
 try{ localStorage.removeItem('proportionToleranceV1'); }catch(e){}
 
-// Не предлагаем навыки, плиометрику и статику как «вес × повторения»
-const PROPORTION_EX_SKIP = new Set([
-  'front_lever','back_lever','dragon_flag','muscle_ups','handstand_pushups',
-  'handstand_pushups_free','typewriter_pullups','l_sit_pullups','explosive_pullups',
-  'archer_pushups','pseudo_planche_pushups','clap_pushups','finger_pushups',
-  'pistol_squats','deep_single_leg_box_squat','hanging_windshield_wipers',
-  'jump_squats','box_jumps','jumping_lunges','broad_jumps','single_leg_hops',
-  'pogo_jumps','seated_jump_squats','calf_jumps','walk_toes_heels',
-  'plank','side_plank','plank_protraction','stomach_vacuum','kegel',
-  'breath_resistance','weighted_breathing','toe_curl_towel',
-  'neck_flexion','neck_side','neck_extension','neck_extension_prone','neck_extension_side'
-]);
 
 let proportionShowSmall = (function(){
   try{ return localStorage.getItem(PROPORTION_SMALL_KEY)==='1'; }catch(e){ return false; }
 })();
-let proportionOpen = { ok:false, nodata:false };
+let proportionOpen = { lagging:true, ok:false, nodata:false };
 
 function propText(ru,en){ return getLang()==='ru' ? ru : en; }
 function propNum(v){ return String(Math.round((Number(v)||0)*10)/10); }
@@ -15322,81 +15457,93 @@ function addProportionExercise(exId){
 
 /* ---------- Подбор упражнений с конкретным весом ---------- */
 function buildProportionExIndex(){
-  const stats = getChallengeExerciseStats();
-  const own = ownPlanStore.get();
-  const planIds = new Set();
-  if(own && own.enabled){
-    (own.items || []).forEach(it => planIds.add(it.id));
-    (own.blocks || []).forEach(b =>
-      getBlockExercises(b, own.blocks || []).forEach(id => planIds.add(id)));
-  }
-  const index = [];
-  Object.entries(EX).forEach(([id, ex]) => {
-    if(!ex || ex.app) return;
-    if(PROPORTION_EX_SKIP.has(id)) return;
-    if(/сек/i.test(String(ex.reps || ''))) return;
-    const muscles = getMusclesFromEx(ex);
-    if(!muscles.length) return;
-    const mode = getWeightMode(id);
-    const st = stats[id] || null;
-    index.push({
-      id, name:getExerciseName(id), mode, muscles,
-      mult: mode === 'one' ? 2 : 1,
-      bwEff: mode === 'bodyweight' ? getEffectiveBodyWeight(ex, id) : 0,
-      group: (st && st.maxReps > 0) ? 0 : (planIds.has(id) ? 1 : 2),
-      knownW: st ? Number(st.maxWeight) || 0 : 0,
-      knownR: st ? Number(st.maxReps) || 0 : 0
-    });
-  });
-  return index;
+const stats = getChallengeExerciseStats();
+const own = ownPlanStore.get();
+const planIds = new Set();
+if(own && own.enabled){
+(own.items || []).forEach(it => planIds.add(it.id));
+(own.blocks || []).forEach(b =>
+getBlockExercises(b, own.blocks || []).forEach(id => planIds.add(id)));
+}
+const index = [];
+Object.entries(EX).forEach(([id, ex]) => {
+if(!ex || ex.app) return;
+const muscles = getMusclesFromEx(ex);
+if(!muscles.length) return;
+const mode = getWeightMode(id);
+const st = stats[id] || null;
+index.push({
+id, name:getExerciseName(id), mode, muscles,
+mult: mode === 'one' ? 2 : 1,
+bwEff: mode === 'bodyweight' ? getEffectiveBodyWeight(ex, id) : 0,
+group: (st && st.maxReps > 0) ? 0 : (planIds.has(id) ? 1 : 2),
+knownW: st ? Number(st.maxWeight) || 0 : 0,
+knownR: st ? Number(st.maxReps) || 0 : 0,
+time: isTimeExercise(id)
+});
+});
+return index;
 }
 
-function getProportionTargets(index, muscleId, needKg, limit){
-  const reps = PROPORTION_TARGET_REPS;
-  const factor = 1 + effectiveReps(reps) / E1RM_CONFIG.divisor;
-  const kg = t('common.kg');
-  const out = [];
-  index.forEach(item => {
-    const m = item.muscles.find(x => x.id === muscleId);
-    if(!m || m.loadFactor < 0.35) return;
-    const needBase1RM = needKg / (m.loadFactor * item.mult);
-    if(!(needBase1RM > 0)) return;
-    const workBase = needBase1RM / factor;
-    let text = '', note = '', repsOut = reps;
-
-    if(item.mode === 'bodyweight'){
-      const added = workBase - item.bwEff;
-      if(added >= 1){
-        text = '+' + propNum(propRoundWeight(added)) + ' ' + kg + ' × ' + reps;
-        note = propText('доп. вес','added weight');
-      } else {
-        const nr = repsForTarget1RM(item.bwEff, needBase1RM);
-        if(nr === null || nr < 2 || nr > 30) return;
-        repsOut = nr;
-        text = t('misc.ownWeight') + ' × ' + nr;
-      }
-    } else {
-      text = propNum(propRoundWeight(workBase)) + ' ' + kg + ' × ' + reps;
-      if(item.mode === 'one') note = propText('на сторону','per side');
-    }
-
-    let now = '';
-    if(item.knownR > 0){
-      const w = item.knownW > 0 ? propNum(item.knownW) + ' ' + kg : t('misc.ownWeight');
-      now = propText('рекорд ','best ') + w + ' · ' + item.knownR + ' ' + t('common.reps');
-    }
-
-    out.push({
-      id:item.id, name:item.name, text, reps:repsOut,
-      sub:[note, now].filter(Boolean).join(' · '),
-      group:item.group, share:m.loadFactor
-    });
-  });
-  out.sort((a,b) =>
-    a.group - b.group ||
-    b.share - a.share ||
-    a.name.localeCompare(b.name, getLang()));
-  return out.slice(0, limit || 3);
+function getProportionTargets(index, muscleId, needKg, limit, minShare){
+const reps = PROPORTION_TARGET_REPS;
+const factor = 1 + effectiveReps(reps) / E1RM_CONFIG.divisor;
+const kg = t('common.kg');
+const minS = minShare || 0.35;
+const out = [];
+index.forEach(item => {
+const m = item.muscles.find(x => x.id === muscleId);
+if(!m) return;
+const done = item.group === 0;
+if(m.loadFactor < minS && !done) return;
+const needBase1RM = needKg / (m.loadFactor * item.mult);
+if(!(needBase1RM > 0)) return;
+const workBase = needBase1RM / factor;
+const unit = item.time ? propText('сек','sec') : t('common.reps');
+const perUnit = item.time ? SECONDS_PER_REP : 1;
+let now = '';
+if(item.knownR > 0){
+const w = item.knownW > 0 ? propNum(item.knownW) + ' ' + kg : t('misc.ownWeight');
+now = propText('рекорд ','best ') + w + ' · ' + propNum(item.knownR) + ' ' + unit;
+}
+let text = '', note = '', repsOut = reps;
+if(item.mode === 'bodyweight'){
+const added = workBase - item.bwEff;
+if(added >= 1){
+text = '+' + propNum(propRoundWeight(added)) + ' ' + kg + ' × ' + (reps * perUnit) + ' ' + unit;
+note = propText('доп. вес','added weight');
+} else {
+let nr = repsForTarget1RM(item.bwEff, needBase1RM);
+if(nr === null || nr > 30){
+if(!done) return;
+nr = 30;
+}
+nr = Math.max(2, Math.min(30, nr));
+repsOut = nr;
+text = t('misc.ownWeight') + ' × ' + (nr * perUnit) + ' ' + unit;
+}
+} else {
+text = propNum(propRoundWeight(workBase)) + ' ' + kg + ' × ' + (reps * perUnit) + ' ' + unit;
+if(item.mode === 'one') note = propText('на сторону','per side');
+}
+out.push({
+id:item.id, name:item.name, text, reps:repsOut,
+sub:[note, now].filter(Boolean).join(' · '),
+group:item.group, share:m.loadFactor
+});
+});
+out.sort((a,b) =>
+b.share - a.share ||
+a.name.localeCompare(b.name, getLang()));
+const result = [];
+const bestDone = out.find(x => x.group === 0);
+if(bestDone) result.push(bestDone);
+for(const cand of out){
+if(result.length >= (limit || 3)) break;
+if(result.some(r => r.id === cand.id)) continue;
+result.push(cand);
+}
+return result;
 }
 
 /* ---------- Расчёт ---------- */
@@ -15435,9 +15582,14 @@ function computeBodyProportion(){
   const noData = rows.filter(r => !r.hasData && (proportionShowSmall || r.tier === 'main'));
 
   if(lagging.length){
-    const index = buildProportionExIndex();
-    lagging.forEach(r => { r.targets = getProportionTargets(index, r.id, r.needKg, 3); });
-  }
+const index = buildProportionExIndex();
+lagging.forEach(r => {
+r.targets = getProportionTargets(index, r.id, r.needKg, 3);
+if(!r.targets.length){
+r.targets = getProportionTargets(index, r.id, r.needKg, 3, 0.15);
+}
+});
+}
 
   return { leader, lagging, ok, noData, th, total:list.length };
 }
@@ -15515,13 +15667,10 @@ function renderProportionSection(prop){
     </div>`;
 
   if(prop.lagging.length){
-    html += `<div class="prop-sub">${propText('Отстают','Lagging')} · ${prop.lagging.length}</div>`;
-    html += prop.lagging.map(r => renderProportionLagRow(r, prop.th)).join('');
-  } else {
-    html += `<div class="prop-empty">${propText(
-      `Ни одна мышца не проседает ниже ${thPct}%.`,
-      `No muscle falls below ${thPct}%.`)}</div>`;
-  }
+html += `<div class="prop-group-header${proportionOpen.lagging?' open':''}" onclick="toggleProportionSection('lagging')"> <span class="prop-arrow">▸</span> <span>${propText('Отстают','Lagging')}</span> <span class="prop-count">${prop.lagging.length}</span> </div> <div id="prop-body-lagging" style="display:${proportionOpen.lagging?'block':'none'}"> ${prop.lagging.map(r => renderProportionLagRow(r, prop.th)).join('')} </div>`;
+} else {
+html += `<div class="prop-empty">${propText(`Ни одна мышца не проседает ниже ${thPct}%.`,`No muscle falls below ${thPct}%.`)}</div>`;
+}
 
   html += `<div class="prop-group-header${proportionOpen.ok?' open':''}" onclick="toggleProportionSection('ok')">
       <span class="prop-arrow">▸</span>
@@ -15706,44 +15855,30 @@ return `<div class="muscle-item">
   html += `<h2>${t('trainer.recommendations')}</h2>`;
 html += `<div id="trainer-recommendations">`;
 const recs = [];
-  if(rest.length){
-  const names = rest.slice(0,6).map(m => getMuscleName(m)).join(', ');
-  recs.push(`${t('trainer.needRest')} ${names}${rest.length > 6 ? t('trainer.andOthers') : ''}`);
+// Отдых, готовность к нагрузке и отстающие пропорции уже показаны
+// отдельными блоками выше — здесь только то, чего нет в других секциях.
+const pairs = [['biceps','triceps'],['pectoralis_major','lats'],['fcr','finger_extensors'],['quads','hamstrings']];
+pairs.forEach(([a,b]) => {
+if(!(a in loads) || !(b in loads)) return;
+const diff = Math.abs(loads[a] - loads[b]);
+if(diff > 0.30){
+const big = loads[a] > loads[b] ? a : b;
+const small = loads[a] > loads[b] ? b : a;
+recs.push(t('trainer.imbalance', {big: getMuscleName(big), small: getMuscleName(small)}));
 }
-if(ready.length){
-  const names = ready.slice(0,6).map(m => getMuscleName(m)).join(', ');
-  recs.push(`${t('trainer.readyForLoad')} ${names}${ready.length > 6 ? t('trainer.andOthers') : ''}`);
-}
-  const pairs = [['biceps','triceps'],['pectoralis_major','lats'],['fcr','finger_extensors'],['quads','hamstrings']];
-  pairs.forEach(([a,b]) => {
-    if(!(a in loads) || !(b in loads)) return;
-    const diff = Math.abs(loads[a] - loads[b]);
-    if(diff > 0.30){
-      const big = loads[a] > loads[b] ? a : b;
-      const small = loads[a] > loads[b] ? b : a;
-      recs.push(t('trainer.imbalance', {big: getMuscleName(big), small: getMuscleName(small)}));
-    }
-  });
-  
-  const notInPlan = [];
-  MUSCLES.forEach(cat => cat.groups.forEach(g => {
-    if(g.id in MUSCLE_COEF && !planMuscles.has(g.id)) notInPlan.push(g);
-  }));
-
-  if(notInPlan.length){
-  recs.push(`${t('trainer.notUsed')} ${notInPlan.map(g => getMuscleName(g.id)).join(', ')}`);
-}
-if(prop.lagging.length){
-  const names = prop.lagging.slice(0,4).map(r => r.name).join(', ');
-  recs.push(propText('⚖️ Пропорции: подтянуть ','⚖️ Proportions: bring up ') + names +
-    (prop.lagging.length > 4 ? propText(' и др.',' and others') : ''));
+});
+const notInPlan = [];
+MUSCLES.forEach(cat => cat.groups.forEach(g => {
+if(g.id in MUSCLE_COEF && !planMuscles.has(g.id)) notInPlan.push(g);
+}));
+if(notInPlan.length){
+recs.push(`${t('trainer.notUsed')} ${notInPlan.map(g => getMuscleName(g.id)).join(', ')}`);
 }
 if(!recs.length) recs.push(t('trainer.balanced'));
-
-  recs.forEach(r => {
-    html += `<div class="ex" style="font-size:13px;line-height:1.5">${r}</div>`;
-  });
-  html += `</div>`;
+recs.forEach(r => {
+html += `<div class="ex" style="font-size:13px;line-height:1.5">${r}</div>`;
+});
+html += `</div>`;
 
   // ==========================================
   // БЛОК: Подбор упражнений для легкого дня
@@ -16625,14 +16760,9 @@ function renderAddExistingRow(id, name, isSel, q, match, clickAction, rowClass, 
     const ql = q ? q.toLowerCase() : '';
     const parts = [];
 
-    if(muscleNames.length){
-      parts.push(muscleNames.map(mn => {
-        if(ql && match.byMuscle && mn.toLowerCase().includes(ql)){
-          return `<span style="background:#7cc0e833;color:#7cc0e8;border-radius:2px;padding:0 2px">${escapeHtml(mn)}</span>`;
-        }
-        return escapeHtml(mn);
-      }).join(', '));
-    }
+     if(muscleNames.length){
+   parts.push(renderMusclesColoredInline(EX[id], ql));
+ }
 
     if(sectionNames.length){
       const secHtml = sectionNames.map(sn => {
@@ -17217,15 +17347,18 @@ function renderPlanBlocks(){
   if(!topBlocks.length){
     return `<div class="ex" style="color:#777;font-size:13px">${t('plan.emptyBlocks')}</div>`;
   }
+  const ps = getPlanSearchState();
   let html = `<h2>${t('plan.blocks', {n: topBlocks.length})}</h2>`;
   topBlocks.forEach(block => {
     const dis = isCurrentlyDisabled(block);
     const badge = dis ? `<span class="pbadge">${t('plan.disabled')}</span>` : '';
     const exCount = getBlockExercises(block, onbPlan.blocks || []).length;
     const countLabel = `${exCount} ${plural(exCount, 'exercise')}`;
+    const inside = ps ? ps.matches.filter(m => m.path[0] === block.id).length : 0;
+    const searchBadge = inside ? `<span class="plan-search-badge" title="${planText('Совпадений внутри: ','Matches inside: ')}${inside}">🔍 ${inside}</span>` : '';
     html += `<div class="plan-item ${dis?'disabled':''}">
       <div style="flex:1;min-width:0">
-        <div class="pname">📦 ${escapeHtml(block.name)}${badge}</div>
+        <div class="pname">📦 ${escapeHtml(block.name)}${badge}${searchBadge}</div>
         <div class="psched">${scheduleSummary(block.schedule)} · ${countLabel}</div>
         ${renderDisabledInfoHtml(dis)}
       </div>
@@ -17235,6 +17368,7 @@ function renderPlanBlocks(){
   });
   return html;
 }
+
 function toggleBlockSchedulePreview(blockId){
   schedulePreviewBlockId = (schedulePreviewBlockId === blockId) ? null : blockId;
   render();
@@ -17398,6 +17532,7 @@ function renderBlockChildren(block){
   if(!children.length){
     return `<div class="ex" style="color:#777;font-size:13px">${t('plan.blockEmpty')}</div>`;
   }
+  const ps = getPlanSearchState();
   let html = '';
   const seen = {};
   children.forEach((child, idx) => {
@@ -17423,12 +17558,16 @@ function renderBlockChildren(block){
       const setsInfo = ex.app ? t('train.byApp') : `${effectiveSets} ${t('common.setsShort')}`;
       const dis = isCurrentlyDisabled(child);
       const badge = dis ? `<span class="pbadge">${t('plan.disabled')}</span>` : '';
-      html += `<div class="plan-item ${dis ? 'disabled' : ''}" data-flip-key="${flipKey}">
+      const hit = ps ? ps.matches.find(m => !m.isItem && m.childIdx === idx && planSearchSamePath(m.path, blockEditPath)) : null;
+      const isTarget = !!(ps && ps.current && !ps.current.isItem && ps.current.childIdx === idx && planSearchSamePath(ps.current.path, blockEditPath));
+      const nameHtml = hit && hit.match.byName
+        ? highlightMatch(getExerciseName(child.id), ps.q, '#f0c860')
+        : escapeHtml(getExerciseName(child.id));
+      html += `<div class="plan-item ${dis ? 'disabled' : ''}${hit ? ' plan-search-hit' : ''}" ${isTarget ? 'id="plan-search-target"' : ''} data-flip-key="${flipKey}">
         <div style="flex:1;min-width:0">
-          <div class="pname">${escapeHtml(getExerciseName(child.id))}${badge}</div>
+          <div class="pname">${nameHtml}${badge}</div>
           <div class="psched">${awp ? '' : t('plan.independently') + ' · '}${schedLabel} · ${setsInfo}</div>
-          ${renderMarkerChipsOnly(child.id)}
-          ${renderDisabledInfoHtml(dis)}
+          ${renderMarkerChipsOnly(child.id)} ${renderDisabledInfoHtml(dis)}
         </div>
         <button class="pdel" onclick="startMoveChild(${idx})" title="${t('plan.move')}">⇄</button>
         <button class="pdel" onclick="moveChild(${idx},-1)" ${idx===0?'disabled style="opacity:0.3"':''} title="${t('plan.moveUp')}">↑</button>
@@ -17450,9 +17589,11 @@ function renderBlockChildren(block){
       }
       const dis = isCurrentlyDisabled(child) || isCurrentlyDisabled(nested);
       const badge = dis ? `<span class="pbadge">${t('plan.disabled')}</span>` : '';
+      const inside = ps ? ps.matches.filter(m => planSearchSamePath(m.path.slice(0, blockEditPath.length + 1), blockEditPath.concat(nested.id))).length : 0;
+      const searchBadge = inside ? `<span class="plan-search-badge" title="${planText('Совпадений внутри: ','Matches inside: ')}${inside}">🔍 ${inside}</span>` : '';
       html += `<div class="plan-item ${dis ? 'disabled' : ''}" data-flip-key="${flipKey}">
         <div style="flex:1;min-width:0">
-          <div class="pname">📦 ${escapeHtml(nested.name)}${badge}</div>
+          <div class="pname">📦 ${escapeHtml(nested.name)}${badge}${searchBadge}</div>
           <div class="psched">${awp ? t('plan.withParent') : t('plan.independently')} · ${schedLabel} · ${exCount} ${plural(exCount, 'exercise')}</div>
           ${renderDisabledInfoHtml(dis)}
         </div>
@@ -17486,19 +17627,168 @@ function renderAddExistingBlockList(){
   </div>`;
 }
 
+/* ---------- Поиск по плану («Свои») ---------- */
+let planSearchQuery = '';
+let planSearchMatchIdx = 0;
+
+function planSearchSamePath(a, b){
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+function getPlanSearchMatches(q){
+  const out = [];
+  const ql = String(q || '').trim().toLowerCase();
+  if(!ql) return out;
+  (onbPlan.items || []).forEach((item, idx) => {
+    const ex = EX[item.id];
+    if(!ex) return;
+    const m = matchExercise(item.id, ex, ql);
+    if(m.ok) out.push({ path: [], childIdx: idx, isItem: true, exId: item.id, match: m, trail: [] });
+  });
+  const blocks = onbPlan.blocks || [];
+  const walk = (block, path, trail, guard) => {
+    if(guard.has(block.id)) return;
+    const nextGuard = new Set(guard);
+    nextGuard.add(block.id);
+    (block.children || []).forEach((child, idx) => {
+      if(child.type === 'exercise'){
+        const ex = EX[child.id];
+        if(!ex) return;
+        const m = matchExercise(child.id, ex, ql);
+        if(m.ok) out.push({
+          path: path.concat(block.id), childIdx: idx, isItem: false,
+          exId: child.id, match: m, trail: trail.concat(block.name)
+        });
+      } else if(child.type === 'block'){
+        const nested = blocks.find(b => b.id === child.id);
+        if(nested) walk(nested, path.concat(block.id), trail.concat(block.name), nextGuard);
+      }
+    });
+  };
+  getTopLevelBlocksLocal().forEach(b => walk(b, [], [], new Set()));
+  return out;
+}
+function getPlanSearchState(){
+  if(view !== 'custom') return null;
+  const q = planSearchQuery.trim();
+  if(!q) return null;
+  const matches = getPlanSearchMatches(q);
+  if(!matches.length) return { q, matches, idx: 0, current: null };
+  const idx = Math.max(0, Math.min(planSearchMatchIdx, matches.length - 1));
+  return { q, matches, idx, current: matches[idx] };
+}
+function planSearchFocusInput(caret){
+  const inp = document.getElementById('plan-search-input');
+  if(!inp) return;
+  inp.focus();
+  const pos = caret == null ? inp.value.length : caret;
+  try{ inp.setSelectionRange(pos, pos); }catch(e){}
+}
+function planSearchScrollToTarget(){
+  const el = document.getElementById('plan-search-target');
+  if(!el) return;
+  el.scrollIntoView({ behavior: __smReduce() ? 'auto' : 'smooth', block: 'center' });
+  el.classList.remove('plan-search-flash');
+  void el.offsetWidth;
+  el.classList.add('plan-search-flash');
+}
+function planSearchChanged(value){
+  const old = document.getElementById('plan-search-input');
+  const caret = old ? old.selectionStart : null;
+  planSearchQuery = value;
+  planSearchMatchIdx = 0;
+  const st = getPlanSearchState();
+  // Материнские блоки первого совпадения раскрываются автоматически
+  if(st && st.current){
+    blockEditPath = st.current.path.slice();
+    editingChildIdx = null;
+  }
+  render();
+  requestAnimationFrame(() => {
+    planSearchFocusInput(caret);
+    planSearchScrollToTarget();
+  });
+}
+function planSearchStep(dir){
+  const st = getPlanSearchState();
+  if(!st || !st.matches.length) return;
+  planSearchMatchIdx = (st.idx + dir + st.matches.length) % st.matches.length;
+  const m = st.matches[planSearchMatchIdx];
+  blockEditPath = m.path.slice();
+  editingChildIdx = null;
+  render();
+  requestAnimationFrame(() => {
+    planSearchFocusInput();
+    planSearchScrollToTarget();
+  });
+}
+function planSearchKey(e){
+  if(e.key === 'Enter'){ e.preventDefault(); planSearchStep(e.shiftKey ? -1 : 1); }
+  else if(e.key === 'Escape'){ e.preventDefault(); clearPlanSearch(); }
+}
+function clearPlanSearch(){
+  planSearchQuery = '';
+  planSearchMatchIdx = 0;
+  render();
+  requestAnimationFrame(() => planSearchFocusInput());
+}
+function renderPlanSearchBar(){
+  if(view !== 'custom' || tutorialState.active) return '';
+  if(onbAdding || onbAddingBlock || onbEditingIdx !== null || editingChildIdx !== null) return '';
+  const st = getPlanSearchState();
+  const n = st ? st.matches.length : 0;
+  const hasQ = !!planSearchQuery.trim();
+  const status = !hasQ ? '' : (n
+    ? `<span class="plan-search-count-chip">${st.idx + 1} / ${n}</span>`
+    : `<span class="plan-search-count-chip is-empty">${planText('Не найдено','Not found')}</span>`);
+  return `
+  <div class="plan-search-bar">
+    <div class="plan-search-row">
+      <span class="plan-search-ico">🔍</span>
+      <input type="text" id="plan-search-input" class="form-input" autocomplete="off"
+        placeholder="${planText('Поиск упражнения в плане…','Search exercises in plan…')}"
+        value="${escapeHtml(planSearchQuery)}"
+        oninput="planSearchChanged(this.value)"
+        onkeydown="planSearchKey(event)">
+      ${status}
+      <button class="mini-btn plan-search-nav" onclick="planSearchStep(-1)" ${n < 2 ? 'disabled' : ''}
+        title="${planText('Предыдущее совпадение (Shift+Enter)','Previous match (Shift+Enter)')}">‹</button>
+      <button class="mini-btn plan-search-nav" onclick="planSearchStep(1)" ${n < 2 ? 'disabled' : ''}
+        title="${planText('Следующее совпадение (Enter)','Next match (Enter)')}">›</button>
+      ${hasQ ? `<button class="mini-btn plan-search-nav" onclick="clearPlanSearch()" title="${planText('Сбросить поиск (Esc)','Clear search (Esc)')}">✕</button>` : ''}
+    </div>
+  </div>`;
+}
+(function injectPlanSearchStyles(){
+  if(document.getElementById('plan-search-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'plan-search-styles';
+  s.textContent = `
+  .plan-search-bar{margin:10px 0 4px;padding:9px 10px;border:1px solid #3a3324;border-radius:11px;background:linear-gradient(155deg,#232017,#1b1b1b 70%)}
+  .plan-search-row{display:flex;align-items:center;gap:6px}
+  .plan-search-ico{flex:0 0 auto;font-size:13px;opacity:.8}
+  .plan-search-row .form-input{flex:1;min-width:0;margin:0}
+  .plan-search-count-chip{flex:0 0 auto;padding:3px 8px;border-radius:20px;border:1px solid #6d5c33;background:#2b2418;color:#f0d17d;font-size:10.5px;white-space:nowrap}
+  .plan-search-count-chip.is-empty{border-color:#6b3f3f;background:#2c1e1e;color:#e08a8a}
+  .plan-search-nav{flex:0 0 auto;padding:4px 9px;font-size:13px;line-height:1}
+  .plan-search-nav:disabled{opacity:.35}
+  .plan-item.plan-search-hit{border-color:#806b3c;background:linear-gradient(150deg,#2a2416,#1e1e1e 70%)}
+  .plan-item#plan-search-target{border-color:#e8c44d;box-shadow:0 0 0 1px #e8c44d55}
+  .plan-search-flash{animation:planSearchFlash .9s var(--sm-ease,cubic-bezier(.22,1,.36,1))}
+  @keyframes planSearchFlash{0%{box-shadow:0 0 0 0 rgba(232,196,77,.55)}100%{box-shadow:0 0 0 14px rgba(232,196,77,0)}}
+  .plan-search-badge{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:20px;border:1px solid #6d5c33;background:#2b2418;color:#f0d17d;font-size:10px;vertical-align:middle}
+  @media(max-width:430px){ .plan-search-row{flex-wrap:wrap} .plan-search-row .form-input{flex:1 1 100%} }
+  `;
+  document.head.appendChild(s);
+})();
+
 function renderPlanBuilderContent(){
   const isCustomMode = view === 'custom';
   const title = isCustomMode ? t('plan.myPlan') : t('plan.buildPlan');
   const subtitle = isCustomMode ? t('plan.addEditDisable') : t('plan.chooseExSched');
   const btnText = isCustomMode ? t('plan.save') : t('plan.start');
-
-
   const currentBlock = getCurrentBlock();
   const breadcrumbHtml = renderBreadcrumb();
-    // === Кнопка переключения языка в шапке онбординга ===
-  
   let contentHtml = '';
-
   if (currentBlock) {
     contentHtml += renderBlockSettings(currentBlock);
     contentHtml += renderBlockChildren(currentBlock);
@@ -17506,44 +17796,23 @@ function renderPlanBuilderContent(){
     contentHtml += renderPlanItems();
     contentHtml += renderPlanBlocks();
   }
-
   const addButtonsHtml = onbAdding || onbAddingBlock || editingChildIdx !== null ? '' :
-    `<button class="add-btn" onclick="onbShowAdd()">${t('plan.addExercise')}</button>
-     ${currentBlock ? `<button class="add-btn" onclick="showAddExistingBlock()">${t('plan.addExistingBlock')}</button>` : ''}
-     <button class="add-btn" onclick="createBlockInCurrent()">${t('plan.createBlock')}</button>`;
-
+    `<button class="add-btn" onclick="onbShowAdd()">${t('plan.addExercise')}</button> ${currentBlock ? `<button class="add-btn" onclick="showAddExistingBlock()">${t('plan.addExistingBlock')}</button>` : ''} <button class="add-btn" onclick="createBlockInCurrent()">${t('plan.createBlock')}</button>`;
   const addingFormHtml = onbAdding ? renderAddForm() : '';
   const addingBlockHtml = onbAddingBlock ? renderAddExistingBlockList() : '';
-
   const planConfigured = !!localStorage.getItem('planConfigured');
-const formOpen = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
-let btnDisabled = false;
-// Во время обучения кнопка всегда активна, чтобы пользователь мог пройти все шаги
-if(tutorialState.active){
-  btnDisabled = false;
-} else if(formOpen){
-  btnDisabled = true;
-} else if(isCustomMode && planConfigured && !isCustomDirty()){
-  btnDisabled = true;
-}
-const btnAttr = btnDisabled ? 'disabled style="opacity:0.5;cursor:not-allowed"' : '';
-  const heroHtml = currentBlock ? '' : `
-    <div class="onb-hero" style="padding-bottom:10px">
-      <div class="ico">🏋️</div>
-      <h1>${title}</h1>
-      <p>${subtitle}</p>
-    </div>`;
-
-  return `
-    ${heroHtml}
-    ${breadcrumbHtml}
-    ${contentHtml}
-    ${addButtonsHtml}
-    ${addingFormHtml}
-    ${addingBlockHtml}
-    <div class="onb-actions">
-      <button class="primary" onclick="onbSave()" ${btnAttr}>${btnText}</button>
-    </div>`;
+  const formOpen = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
+  let btnDisabled = false;
+  if(tutorialState.active){
+    btnDisabled = false;
+  } else if(formOpen){
+    btnDisabled = true;
+  } else if(isCustomMode && planConfigured && !isCustomDirty()){
+    btnDisabled = true;
+  }
+  const btnAttr = btnDisabled ? 'disabled style="opacity:0.5;cursor:not-allowed"' : '';
+  const heroHtml = currentBlock ? '' : `<div class="onb-hero" style="padding-bottom:10px"> <div class="ico">🏋️</div> <h1>${title}</h1> <p>${subtitle}</p> </div>`;
+  return `${heroHtml} ${breadcrumbHtml} ${renderPlanSearchBar()} ${contentHtml} ${addButtonsHtml} ${addingFormHtml} ${addingBlockHtml} <div class="onb-actions"> <button class="primary" onclick="onbSave()" ${btnAttr}>${btnText}</button> </div>`;
 }
 
 function renderOnboarding(){
@@ -17951,30 +18220,36 @@ function renderInner(){
 }
 
 function setView(v){
-if(view === 'custom' && v !== 'custom'){
-const hasPending = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
-const hasUnsaved = isCustomDirty();
-if(hasPending || hasUnsaved){
-if(confirm(t('plan.saveBeforeLeave'))){
-onbAdding = false;
-onbEditingIdx = null;
-onbAddingBlock = false;
-editingChildIdx = null;
-if (validateAllBlockNames()) saveOnbPlanToStore();
-} else {
-loadOnbPlanFromStore();
-}
-}
-}
-if(v !== view && !__navSuppressViewPush) navRememberView(view);
-if(v === 'custom' && prevView !== 'custom'){
-blockEditPath = [];
-loadOnbPlanFromStore();
-}
-prevView = v;
-view = v;
-if(v === 'stats') statsExerciseId = null;
-render();
+  if(view === 'custom' && v !== 'custom'){
+    const hasPending = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
+    const hasUnsaved = isCustomDirty();
+    if(hasPending || hasUnsaved){
+      if(confirm(t('plan.saveBeforeLeave'))){
+        onbAdding = false;
+        onbEditingIdx = null;
+        onbAddingBlock = false;
+        editingChildIdx = null;
+        if (validateAllBlockNames()) saveOnbPlanToStore();
+      } else {
+        loadOnbPlanFromStore();
+      }
+    }
+  }
+  if(v !== 'custom'){
+    planSearchQuery = '';
+    planSearchMatchIdx = 0;
+  }
+  if(v !== view && !__navSuppressViewPush) navRememberView(view);
+  if(v === 'custom' && prevView !== 'custom'){
+    blockEditPath = [];
+    planSearchQuery = '';
+    planSearchMatchIdx = 0;
+    loadOnbPlanFromStore();
+  }
+  prevView = v;
+  view = v;
+  if(v === 'stats') statsExerciseId = null;
+  render();
 }
 
 function shiftDay(d){
@@ -18232,8 +18507,8 @@ navigator.serviceWorker.register('sw.js')
 document.addEventListener('input', function(e) {
     if (!tutorialState.active) return;
     const step = TUTORIAL_STEPS[tutorialState.step];
-    if (!step || step.title !== "Шаг 7. Изменим подходы") return;
-    if (e.target.matches("input[id$='Sets']")) {
+    if (!step || step.id !== 's7') return;
+    if (e.target.matches("#peSets")) {
         // Проверяем валидацию
         if (step.validate && step.validate()) {
             // Блокируем поле
@@ -18245,7 +18520,7 @@ document.addEventListener('input', function(e) {
             if (item && Number.isFinite(val) && val >= 1 && val <= 20) {
                 item.sets = val;
             }
-            setTimeout(() => advanceTutorial(), 300);
+            scheduleTutorialAdvance(step, 300);
         }
     }
 }, true);
@@ -18257,8 +18532,8 @@ document.addEventListener('input', function(e) {
   const step = TUTORIAL_STEPS[tutorialState.step];
   if (!step) return;
 
-  const isRepsStep = step.title === "Шаг 10. Введём повторения";
-  const isWeightStep = step.title === "Шаг 11. Введём дополнительный вес";
+  const isRepsStep = step.id === 's11';
+const isWeightStep = step.id === 's12';
 
   if (!isRepsStep && !isWeightStep) return;
   if (!e.target.matches(step.selector)) return;
@@ -18293,68 +18568,42 @@ document.addEventListener('click', function(e) {
   if (!tutorialState.active) return;
   const step = TUTORIAL_STEPS[tutorialState.step];
   if (!step || !step.selector) return;
-  
-      const target = e.target.closest(step.selector);
-if (target && target.classList.contains('tutorial-highlight')) {
-    // На ознакомительных шагах разрешаем взаимодействовать
-// с календарём и статистикой без автоматического перехода
-if (step.manualContinue && step.action === "inspect") {
-  return;
-}
-  if (target.tagName === 'INPUT' && target.type === 'number') {
-    target.focus();
+
+  const target = e.target.closest(step.selector);
+
+  if (target && target.classList.contains('tutorial-highlight')) {
+    if (step.manualContinue && step.action === "inspect") return;
+    if (target.tagName === 'INPUT' && target.type === 'number') target.focus();
+    if (step.id === 's7' || step.id === 's11' || step.id === 's12') return;
+
+    if (step.afterAction) {
+      scheduleTutorialAdvance(step, 300, step.afterAction);
+    } else {
+      scheduleTutorialAdvance(step, step.id === 's6' ? 400 : 200);
+    }
+    return;
   }
 
-  // Шаг 7 переходит дальше только после ввода значения 3.
-  // Не допускаем второго перехода по клику на поле.
-if (
-  step.title === "Шаг 7. Изменим подходы" ||
-  step.title === "Шаг 10. Введём повторения" ||
-  step.title === "Шаг 11. Введём дополнительный вес"
-) {
-  return;
-}
-// Если у шага есть afterAction — выполняем его перед переходом
-if (step.afterAction) {
-setTimeout(() => {
-step.afterAction();
-advanceTutorial();
-}, 300);
-} else {
-const delay = step.title.includes("Шаг 6") ? 400 : 200;
-setTimeout(() => advanceTutorial(), delay);
-}
-} else {
-    // Разрешаем клики по списку результатов поиска на шаге 3
-    const isSearchList = step.selector === "#addExistingSearch" && e.target.closest('#addExistingList');
-    
-    // Разрешаем клики по чекбоксам дней на шаге 4
-    const isDayCheckbox = step.id === 's4' && (
-  e.target.closest('.add-day[value="1"]') ||
-  e.target.closest('.day-chk')?.querySelector('.add-day[value="1"]')
-);
-    
-    if (isSearchList) {
-      setTimeout(() => {
-        if (step.validate && step.validate()) {
-          advanceTutorial();
-        }
-      }, 500);
-      return;
-    }
-    
-    if (isDayCheckbox) {
-      setTimeout(() => advanceTutorial(), 300);
-      return;
-    }
-    
-    // Блокируем клики вне подсвеченного элемента
-    if (!e.target.closest('.tutorial-tooltip') && 
-        !e.target.closest('.tutorial-skip-btn') && 
-        !e.target.closest('#tutorial-modal')) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
+  const isSearchList = step.selector === "#addExistingSearch" && e.target.closest('#addExistingList');
+  if (isSearchList) {
+    scheduleTutorialAdvance(step, 500);   // validate проверит сам advanceTutorial
+    return;
+  }
+
+  const isDayCheckbox = step.id === 's4' && (
+    e.target.closest('.add-day[value="1"]') ||
+    e.target.closest('.day-chk')?.querySelector('.add-day[value="1"]')
+  );
+  if (isDayCheckbox) {
+    scheduleTutorialAdvance(step, 300);
+    return;
+  }
+
+  if (!e.target.closest('.tutorial-tooltip') &&
+      !e.target.closest('.tutorial-skip-btn') &&
+      !e.target.closest('#tutorial-modal')) {
+    e.preventDefault();
+    e.stopPropagation();
   }
 }, true);
 
@@ -18612,13 +18861,6 @@ queueChangelogCheck(900);
       border-radius:10px;
     }
 
-    .challenge-muscle-meta {
-      color:#777;
-      font-size:10px;
-      margin-top:6px;
-      line-height:1.4;
-    }
-
     .challenge-support-list {
       margin-top:7px;
     }
@@ -18702,19 +18944,6 @@ queueChangelogCheck(900);
       }
     }
     /* Сворачивание карточек навыков и умений */
-.goal-card .goal-card-body {
-  display: none !important;
-}
-
-.goal-card.is-expanded .goal-card-body {
-  display: block !important;
-}
-
-.goal-card-toggle {
-  width: 100%;
-  cursor: pointer;
-  text-align: left;
-}
 
 /* Сворачивание карточек навыков и умений */
 
