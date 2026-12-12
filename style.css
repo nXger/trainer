@@ -163,9 +163,6 @@
    .mi-bar{height:4px;background:#222;border-radius:2px;overflow:hidden;margin-top:5px}
    .mi-bar-fill{height:100%;transition:width .3s}
 /* Последняя отметка шкалы — отступ от правого края */
-#rating-modal .rating-tick-last {
-  transform: translateX(-9px) !important;
-}
 
 /* Последняя отметка рейтинговой шкалы */
 #rating-modal .rating-tick-last {
