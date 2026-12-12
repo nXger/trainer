@@ -163,9 +163,7 @@ const LOAD_YELLOW    = 0.65;
 const LOAD_ORANGE    = 0.85;
 
 const FOREARM_IDS=['brachioradialis','supinator','pronators','fcr','fcu','fds','fdp','fpl','ecrl','ecrb','ecu','finger_extensors','ei','edm','apl','thumb_extensors','fpb','apb','opponens_pollicis','adductor_pollicis','adm','fdm','opponens_digiti_minimi','lumbricals','interossei'];
-const DAYS=['вс','пн','вт','ср','чт','пт','сб'];
 const WEEK_ORDER=[1,2,3,4,5,6,0];
-const MONTH_NAMES=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const MUSCLE_NAMES_I18N = {
   // Категории
   legs:      { ru: 'Ноги и таз', en: 'Legs & Hips' },
