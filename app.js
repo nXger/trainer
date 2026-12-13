@@ -1176,17 +1176,19 @@ return { loads, days, dailyDeltas };
 
 let __planSetsCache={};
 let __fatigueLoadsCache=null;
+let __exHistCache={};
+let __steadyCache={};
 const store={
 get logs(){return JSON.parse(localStorage.getItem('logs')||'{}')},
-set logs(v){localStorage.setItem('logs',JSON.stringify(v));__planSetsCache={};__fatigueLoadsCache=null;},
+set logs(v){localStorage.setItem('logs',JSON.stringify(v));__planSetsCache={};__fatigueLoadsCache=null;__exHistCache={};__steadyCache={};},
 };
 const customStore={
   get list(){return JSON.parse(localStorage.getItem('customEx')||'[]')},
   set list(v){localStorage.setItem('customEx',JSON.stringify(v))},
 };
 const ownPlanStore={
-  get(){try{return JSON.parse(localStorage.getItem('ownPlan')||'null')}catch(e){return null}},
-  set(v){localStorage.setItem('ownPlan',JSON.stringify(v));__planSetsCache={};},
+get(){try{return JSON.parse(localStorage.getItem('ownPlan')||'null')}catch(e){return null}},
+set(v){localStorage.setItem('ownPlan',JSON.stringify(v));__planSetsCache={};__steadyCache={};},
 };
 
 /* ---------- Rating styles ---------- */
@@ -1707,6 +1709,7 @@ setTimeout(cleanup, 450);
 // Новые элементы на том же экране — мягко проявляются
 if (matched > 0 && !__smReduce()) {
 entered.forEach(el => {
+if(el.classList.contains('done') || el.classList.contains('ex-cancelled')) return;
 el.classList.add('flip-enter');
 setTimeout(() => el.classList.remove('flip-enter'), 320);
 });
@@ -2128,27 +2131,32 @@ function getBlockDescendantIds(blocks, blockId, visited){
    PLAN COMPUTATION
    ========================================================= */
 function isChildEntryActive(childRef, date, parentBlock, parentActive, blocks) {
-  let schedule;
-  if (childRef.type === 'exercise') {
-    schedule = childRef.schedule || { type: 'none' };
-  } else {
-    const nested = getBlockById(blocks, childRef.id);
-    schedule = (nested && nested.schedule) || { type: 'none' };
-  }
-  const activeWithParent = childRef.activeWithParent !== false;
-  if (activeWithParent) {
-    if (!parentActive) return false;
-    if (schedule.type === 'delayAfterParent') return true;
-  }
-  if (schedule.type === 'delayAfterParent') {
-    const delay = parseDelayDays(schedule.delayDays, 1);
-    const past = new Date(date);
-    past.setDate(past.getDate() - delay);
-    if (!parentBlock || !parentBlock.schedule) return false;
-    return isScheduleActive(parentBlock.schedule, past);
-  }
-  if (schedule.type === 'none') return true;
-  return isScheduleActive(schedule, date);
+let schedule;
+if (childRef.type === 'exercise') {
+schedule = childRef.schedule || { type: 'none' };
+} else {
+const nested = getBlockById(blocks, childRef.id);
+schedule = (nested && nested.schedule) || { type: 'none' };
+}
+const activeWithParent = childRef.activeWithParent !== false;
+if (activeWithParent) {
+if (!parentActive) return false;
+if (schedule.type === 'delayAfterParent') return true;
+}
+if (schedule.type === 'delayAfterParent') {
+const delay = parseDelayDays(schedule.delayDays, 1);
+const past = new Date(date);
+past.setDate(past.getDate() - delay);
+if (!parentBlock || !parentBlock.schedule) return false;
+return isScheduleActive(parentBlock.schedule, past);
+}
+if (schedule.startDate) {
+const start = new Date(schedule.startDate + 'T00:00:00');
+const d = new Date(date); d.setHours(0,0,0,0);
+if (d < start) return false;
+}
+if (schedule.type === 'none') return true;
+return isScheduleActive(schedule, date);
 }
 
 function processBlockTree(block, date, blocks, visited, ancestorDisabled, disableReason, blockActive) {
@@ -2161,14 +2169,15 @@ function processBlockTree(block, date, blocks, visited, ancestorDisabled, disabl
   const myReason = blockDis ? blockDis.reason : disableReason;
 
   const node = {
-    type: 'block',
-    blockId: block.id,
-    name: block.name,
-    items: [],
-    cancelled: [],
-    flatExercises: [],
-    exCount: 0
-  };
+type: 'block',
+blockId: block.id,
+name: block.name,
+shuffle: !!block.shuffle,
+items: [],
+cancelled: [],
+flatExercises: [],
+exCount: 0
+};
 
   (block.children || []).forEach(child => {
   const childActive = isChildEntryActive(child, date, block, blockActive, blocks);
@@ -2420,25 +2429,29 @@ return best;
 }
 
 function getExerciseHistoryBefore(exId, dateStr){
-  const logs = store.logs;
-  let maxW = 0;
-  const repsByWeight = {};
-  Object.keys(logs).filter(d => d < dateStr).forEach(d => {
-    const day = logs[d];
-    if(!day) return;
-    Object.entries(day).forEach(([k,e]) => {
-      if(k.startsWith('_') || !e || !e.done) return;
-      if(logBaseId(k) !== exId) return;
-      (e.sets||[]).forEach(s => {
-        if(!s) return;
-        const w = parseFloat(s.w)||0;
-        const r = parseFloat(s.r)||0;
-        if(w > maxW) maxW = w;
-        if(r > 0){ if(repsByWeight[w] === undefined || r > repsByWeight[w]) repsByWeight[w] = r; }
-      });
-    });
-  });
-  return { maxW, repsByWeight };
+const ck = exId + '|' + dateStr;
+if(Object.prototype.hasOwnProperty.call(__exHistCache, ck)) return __exHistCache[ck];
+const logs = store.logs;
+let maxW = 0;
+const repsByWeight = {};
+Object.keys(logs).filter(d => d < dateStr).forEach(d => {
+const day = logs[d];
+if(!day) return;
+Object.entries(day).forEach(([k,e]) => {
+if(k.startsWith('_') || !e || !e.done) return;
+if(logBaseId(k) !== exId) return;
+(e.sets||[]).forEach(s => {
+if(!s) return;
+const w = parseFloat(s.w)||0;
+const r = parseFloat(s.r)||0;
+if(w > maxW) maxW = w;
+if(r > 0){ if(repsByWeight[w] === undefined || r > repsByWeight[w]) repsByWeight[w] = r; }
+});
+});
+});
+const res = { maxW, repsByWeight };
+__exHistCache[ck] = res;
+return res;
 }
 function checkPRs(exId,log,dateStr){
   const sets=log?.sets||[];
@@ -2541,46 +2554,53 @@ function getTargetReps(exId,dateStr){
 function checkSteadyAllSets(exId,log,dateStr,logKey){
 const ex=EX[exId];
 if(!ex||ex.app)return null;
-const plannedSets = (log && Number.isFinite(log._customSets) && log._customSets > 0)
-? log._customSets : getExSets(exId, logKey, dateStr);
-  const filled=(log?.sets||[]).filter(s=>s&&parseFloat(s.r)>0);
-  if(filled.length<plannedSets||filled.length<2)return null;
-  const w0=parseFloat(filled[0].w)||0;
-  const r0=parseFloat(filled[0].r)||0;
-  const allSame=filled.every(s=>(parseFloat(s.w)||0)===w0&&(parseFloat(s.r)||0)===r0);
-  if(!allSame)return null;
-  const logs=store.logs;
-  let maxWBefore=0;
-  Object.keys(logs).filter(d=>d<dateStr).forEach(d=>{
-    const day = logs[d];
-    if(!day) return;
-    Object.entries(day).forEach(([k,e])=>{
-      if(k.startsWith('_') || !e || !e.done) return;
-      if(logBaseId(k) !== exId) return;
-      (e.sets||[]).forEach(s=>{
-        if(!s)return;
-        const w=parseFloat(s.w)||0;
-        if(w>maxWBefore)maxWBefore=w;
-      });
-    });
-  });
-  if(w0<maxWBefore)return null;
-  let maxSteadyBefore=0;
-  Object.keys(logs).filter(d=>d<dateStr).forEach(d=>{
-    const day = logs[d];
-    if(!day) return;
-    Object.entries(day).forEach(([k,e])=>{
-      if(k.startsWith('_') || !e || !e.done) return;
-      if(logBaseId(k) !== exId) return;
-      const wSets=(e.sets||[]).filter(s=>s&&(parseFloat(s.w)||0)===w0&&parseFloat(s.r)>0);
-      if(wSets.length<plannedSets)return;
-      const minR=Math.min(...wSets.map(s=>parseFloat(s.r)||0));
-      if(minR>maxSteadyBefore)maxSteadyBefore=minR;
-    });
-  });
-  if(r0<=maxSteadyBefore)return null;
-  return {count:filled.length,w:w0,r:r0};
+const plannedSets=(log&&Number.isFinite(log._customSets)&&log._customSets>0)?log._customSets:getExSets(exId,logKey,dateStr);
+const ck=exId+'|'+(logKey||'')+'|'+dateStr+'|'+plannedSets;
+if(Object.prototype.hasOwnProperty.call(__steadyCache,ck))return __steadyCache[ck];
+const res=__steadyAllSetsCore(exId,log,dateStr,plannedSets);
+__steadyCache[ck]=res;
+return res;
 }
+function __steadyAllSetsCore(exId,log,dateStr,plannedSets){
+const filled=(log?.sets||[]).filter(s=>s&&parseFloat(s.r)>0);
+if(filled.length<plannedSets||filled.length<2)return null;
+const w0=parseFloat(filled[0].w)||0;
+const r0=parseFloat(filled[0].r)||0;
+const allSame=filled.every(s=>(parseFloat(s.w)||0)===w0&&(parseFloat(s.r)||0)===r0);
+if(!allSame)return null;
+const logs=store.logs;
+let maxWBefore=0;
+Object.keys(logs).filter(d=>d<dateStr).forEach(d=>{
+const day=logs[d];
+if(!day)return;
+Object.entries(day).forEach(([k,e])=>{
+if(k.startsWith('_')||!e||!e.done)return;
+if(logBaseId(k)!==exId)return;
+(e.sets||[]).forEach(s=>{
+if(!s)return;
+const w=parseFloat(s.w)||0;
+if(w>maxWBefore)maxWBefore=w;
+});
+});
+});
+if(w0<maxWBefore)return null;
+let maxSteadyBefore=0;
+Object.keys(logs).filter(d=>d<dateStr).forEach(d=>{
+const day=logs[d];
+if(!day)return;
+Object.entries(day).forEach(([k,e])=>{
+if(k.startsWith('_')||!e||!e.done)return;
+if(logBaseId(k)!==exId)return;
+const wSets=(e.sets||[]).filter(s=>s&&(parseFloat(s.w)||0)===w0&&parseFloat(s.r)>0);
+if(wSets.length<plannedSets)return;
+const minR=Math.min(...wSets.map(s=>parseFloat(s.r)||0));
+if(minR>maxSteadyBefore)maxSteadyBefore=minR;
+});
+});
+if(r0<=maxSteadyBefore)return null;
+return {count:filled.length,w:w0,r:r0};
+}
+
 function computeProgressHtml(exId, log, dateStr){
   if(!log || !log.sets) return '';
 
@@ -2730,7 +2750,7 @@ function ratingPointsAtMark(kg){
   // После 5500 кг каждые 10000 кг
   // увеличивают награду на 1 очко
   if(kg >= 5500 && (kg - 5500) % 1000 === 0){
-    return 5 + Math.floor((kg - 5500) / 10000);
+    return 5 + Math.floor((kg - 5500) / 5000);
   }
 
   return 0;
@@ -10586,25 +10606,27 @@ function renderTabs(){
 }
 
 function renderBlockGroup(node, dayLog, depth = 0){
-  const doneCount = node.flatExercises.filter(id => dayLog[id] && dayLog[id].done && !dayLog[id]._skipped).length;
-  const allDone = node.exCount > 0 && doneCount === node.exCount;
-  const state = blockCollapseState[node.blockId];
-  const isCollapsed = state === 'expanded' ? false : (state === 'collapsed' ? true : allDone);
-  const indentStyle = depth > 0 ? `margin-left:${depth * 16}px;` : '';
-  const headerStyle = indentStyle + (allDone ? 'opacity:0.55;' : '');
-  const skipBtn = `<button class="mini-btn" style="padding:2px 6px;font-size:10px;background:transparent;border-color:#444;color:#888" onclick="event.stopPropagation();skipBlockToday('${node.blockId}')" title="${t('train.skipBlockToday')}">⊘</button>`;
-
-  let html = `<div class="block-header" onclick="toggleBlockCollapse('${node.blockId}', ${isCollapsed})" style="${headerStyle}">
-    <span class="blk-toggle">${isCollapsed ? '▸' : '▾'}</span>
-    <span class="blk-icon">📦</span>
-    ${escapeHtml(node.name)}
-    <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
-      ${skipBtn}
-      <span class="blk-count">${doneCount}/${node.exCount}${allDone ? ' ✓' : ''}</span>
-    </span>
-  </div>`;
-
-   let bodyHtml = '';
+const doneCount = node.flatExercises.filter(id => dayLog[id] && dayLog[id].done && !dayLog[id]._skipped).length;
+const allDone = node.exCount > 0 && doneCount === node.exCount;
+const state = blockCollapseState[node.blockId];
+const isCollapsed = state === 'expanded' ? false : (state === 'collapsed' ? true : allDone);
+const indentStyle = depth > 0 ? `margin-left:${depth * 16}px;` : '';
+const headerStyle = indentStyle + (allDone ? 'opacity:0.55;' : '');
+const manualOrder = dayLog._shuffledBlocks && dayLog._shuffledBlocks[node.blockId];
+const isShuffled = Array.isArray(manualOrder);
+const shuffleBtn = `<button class="mini-btn" style="padding:2px 6px;font-size:10px;background:transparent;border-color:#444;color:#888" onclick="event.stopPropagation();shuffleBlockToday('${node.blockId}')" title="${planText('Перемешать упражнения','Shuffle exercises')}">🔀</button>`;
+const restoreBtn = `<button class="mini-btn" style="padding:2px 6px;font-size:10px;background:transparent;border-color:#444;color:${isShuffled ? '#e8c44d' : '#555'};opacity:${isShuffled ? 1 : .4}" ${isShuffled ? '' : 'disabled'} onclick="event.stopPropagation();unshuffleBlockToday('${node.blockId}')" title="${planText('Вернуть исходный порядок','Restore original order')}">↺</button>`;
+const skipBtn = `<button class="mini-btn" style="padding:2px 6px;font-size:10px;background:transparent;border-color:#444;color:#888" onclick="event.stopPropagation();skipBlockToday('${node.blockId}')" title="${t('train.skipBlockToday')}">⊘</button>`;
+let html = `<div class="block-header" onclick="toggleBlockCollapse('${node.blockId}', ${isCollapsed})" style="${headerStyle}">
+<span class="blk-toggle">${isCollapsed ? '▸' : '▾'}</span>
+<span class="blk-icon">📦</span>
+${escapeHtml(node.name)}${node.shuffle ? ' <span style="font-size:10px" title="' + planText('Автоперемешивание включено','Auto-shuffle on') + '">🔀</span>' : ''}
+<span style="margin-left:auto;display:flex;align-items:center;gap:6px">
+${shuffleBtn}${restoreBtn}${skipBtn}
+<span class="blk-count">${doneCount}/${node.exCount}${allDone ? ' ✓' : ''}</span>
+</span>
+</div>`;
+let bodyHtml = '';
 if(!isCollapsed){
 const isChildDone = (item) => {
 if (item.type === 'exercise') {
@@ -10618,9 +10640,27 @@ return cn.flatExercises.every(id => dayLog[id] && dayLog[id].done && !dayLog[id]
 }
 return false;
 };
+// Порядок: ручное 🔀 → автоперемешивание дня → порядок плана (↺ = 'original')
+let orderedItems = node.items.slice();
+let order = null;
+if(isShuffled && manualOrder.length){
+order = manualOrder;
+} else if(node.shuffle && manualOrder !== 'original'){
+order = seededShuffleTokens(node.items.map(blockItemToken), fmt(currentDate) + '|' + node.blockId);
+}
+if(order){
+const byToken = new Map(orderedItems.map(it => [blockItemToken(it), it]));
+const res = [];
+order.forEach(tk => {
+const it = byToken.get(tk);
+if(it){ res.push(it); byToken.delete(tk); }
+});
+byToken.forEach(it => res.push(it)); // новые элементы плана — в конец
+orderedItems = res;
+}
 const normalItems = [];
 const doneItems = [];
-node.items.forEach(item => {
+orderedItems.forEach(item => {
 if (isChildDone(item)) doneItems.push(item);
 else normalItems.push(item);
 });
@@ -12288,53 +12328,60 @@ function renderSearch(){
   renderSearchResults();
 }
 function renderSearchResults(){
-    const el = document.getElementById('searchResults');
-    if(!el) return;
-    const q = searchQuery.toLowerCase().trim();
-    if(!q){ el.innerHTML = `<div class="ex" style="color:#777">${t('search.enter')}</div>`; return; }
-    const matches = sortedExerciseEntries().filter(([id,ex]) => matchExercise(id, ex, q).ok);
-    if(!matches.length){
-        el.innerHTML = `<div style="padding:14px;color:#666;text-align:center">${t('train.notFound')}</div>`;
-        return;
-    }
-    // id всех активных (не удалённых) своих упражнений
-    const customIds = new Set(customStore.list.filter(c => !c.deleted).map(c => c.id));
-    let html='';
-    matches.forEach(([id,ex])=>{
-        const logs=store.logs;
-        const entries=[];
-        Object.keys(logs).sort().reverse().forEach(d=>{
-            const day = logs[d];
-            if(!day) return;
-            Object.entries(day).forEach(([k,e]) => {
-                if(k.startsWith('_') || !e || !e.done) return;
-                if(logBaseId(k) !== id) return;
-                entries.push({date:d, ...e});
-            });
-        });
-        const isCustom = customIds.has(id);
-        html+=`<div class="ex ex-link" onclick="openExerciseStats('${id}')">`;
-        html+=`<div class="hist-row" style="margin-bottom:2px"> <strong style="flex:1">${escapeHtml(getExerciseName(id))}</strong> ${isCustom ?`<button class="del-btn" title="${t('search.deleteEx')}" onclick="event.stopPropagation();deleteCustom('${id}')">✕</button>`: ''} </div>`;
-        html+=`<div onclick="event.stopPropagation()">${renderMarkerCells(id, {q: q, marginTop: false})}</div>`;
-        const muscInline = renderMusclesSectionsInline(ex, q);
-if(muscInline){ html += `<div class="ex-last">${muscInline}</div>`; }
-        if(!entries.length){
-            html += `<div class="ex-last">${t('search.noRecords')}</div>`;
-        } else {
-            html += `<div class="ex-last" style="color:#aaa">${t('search.recordsCount', {n: entries.length, date: entries[0].date})}</div>`;
-            entries.slice(0,20).forEach(e=>{
-                const val=ex.app?'✓':formatSets(e);
-                const badges=getExerciseBadges(id,e,e.date);
-                html+=`<div class="hist-row"> <span class="ex-last">${e.date}: ${val}</span> ${badges?`<span>${badges}</span>`:''} </div>`;
-            });
-            if(entries.length > 20) html += `<div class="ex-last" style="color:#666">${t('search.andMore', {n: entries.length-20})}</div>`;
-        }
-        html+=`</div>`;
-    });
-    el.innerHTML=html;
+const el = document.getElementById('searchResults');
+if(!el) return;
+const q = searchQuery.toLowerCase().trim();
+if(!q){ el.innerHTML = `<div class="ex" style="color:#777">${t('search.enter')}</div>`; return; }
+const matches = sortedExerciseEntries().filter(([id,ex]) => matchExercise(id, ex, q).ok);
+if(!matches.length){
+el.innerHTML = `<div style="padding:14px;color:#666;text-align:center">${t('train.notFound')}</div>`;
+return;
 }
-function setSearchQuery(v){ searchQuery=v; renderSearchResults(); }
+const customIds = new Set(customStore.list.filter(c => !c.deleted).map(c => c.id));
+const matchedIds = new Set(matches.map(([id]) => id));
+const entriesByEx = {};
+const logs = store.logs;
+Object.keys(logs).sort().reverse().forEach(d => {
+const day = logs[d];
+if(!day) return;
+Object.entries(day).forEach(([k,e]) => {
+if(k.startsWith('_') || !e || !e.done) return;
+const base = logBaseId(k);
+if(!matchedIds.has(base)) return;
+(entriesByEx[base] || (entriesByEx[base] = [])).push({date:d, ...e});
+});
+});
+let html='';
+matches.forEach(([id,ex])=>{
+const entries = entriesByEx[id] || [];
+const isCustom = customIds.has(id);
+html+= `<div class="ex ex-link" onclick="openExerciseStats('${id}')">`;
+html+= `<div class="hist-row" style="margin-bottom:2px"><strong style="flex:1">${escapeHtml(getExerciseName(id))}</strong>${isCustom ? `<button class="del-btn" title="${t('search.deleteEx')}" onclick="event.stopPropagation();deleteCustom('${id}')">✕</button>` : ''}</div>`;
+html+= `<div onclick="event.stopPropagation()">${renderMarkerCells(id, {q: q, marginTop: false})}</div>`;
+const muscInline = renderMusclesSectionsInline(ex, q);
+if(muscInline){ html += `<div class="ex-last">${muscInline}</div>`; }
+if(!entries.length){
+html += `<div class="ex-last">${t('search.noRecords')}</div>`;
+} else {
+html += `<div class="ex-last" style="color:#aaa">${t('search.recordsCount', {n: entries.length, date: entries[0].date})}</div>`;
+entries.slice(0,20).forEach(e=>{
+const val=ex.app?'✓':formatSets(e);
+const badges=getExerciseBadges(id,e,e.date);
+html+= `<div class="hist-row"><span class="ex-last">${e.date}: ${val}</span>${badges?`<span>${badges}</span>`:''}</div>`;
+});
+if(entries.length > 20) html += `<div class="ex-last" style="color:#666">${t('search.andMore', {n: entries.length-20})}</div>`;
+}
+html+= `</div>`;
+});
+el.innerHTML=html;
+}
 
+let __searchTimer=null;
+function setSearchQuery(v){
+searchQuery=v;
+clearTimeout(__searchTimer);
+__searchTimer=setTimeout(renderSearchResults,180);
+}
 /* ---------- Custom view ---------- */
 
 function deleteCustom(id){
@@ -12459,6 +12506,80 @@ function unskipExerciseToday(logKey) {
     store.logs = logs;
   }
   render();
+}
+
+/* ---------- Перемешивание упражнений в блоке ---------- */
+function toggleBlockShuffle(on){
+const block = getCurrentBlock();
+if(!block) return;
+block.shuffle = !!on;
+render();
+}
+function blockItemToken(it){
+return it.type === 'exercise' ? it.logKey : 'blk:' + it.node.blockId;
+}
+function seededShuffleTokens(tokens, seedStr){
+let h = 2166136261;
+for(let i = 0; i < seedStr.length; i++){
+h ^= seedStr.charCodeAt(i);
+h = Math.imul(h, 16777619);
+}
+const rand = () => {
+h += 0x6D2B79F5;
+let t = h;
+t = Math.imul(t ^ (t >>> 15), t | 1);
+t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const arr = tokens.slice();
+for(let i = arr.length - 1; i > 0; i--){
+const j = Math.floor(rand() * (i + 1));
+[arr[i], arr[j]] = [arr[j], arr[i]];
+}
+return arr;
+}
+function findBlockNodeInPlan(plan, blockId){
+const walk = node => {
+if(!node) return null;
+if(node.blockId === blockId) return node;
+for(const it of (node.items || [])){
+if(it.type === 'block'){
+const r = walk(it.node);
+if(r) return r;
+}
+}
+return null;
+};
+for(const g of (plan.groups || [])){
+if(g.type === 'block' && g.tree){
+const r = walk(g.tree);
+if(r) return r;
+}
+}
+return null;
+}
+function shuffleBlockToday(blockId){
+const node = findBlockNodeInPlan(getPlan(currentDate), blockId);
+if(!node || (node.items || []).length < 2) return;
+const tokens = node.items.map(blockItemToken);
+for(let i = tokens.length - 1; i > 0; i--){
+const j = Math.floor(Math.random() * (i + 1));
+[tokens[i], tokens[j]] = [tokens[j], tokens[i]];
+}
+const d = fmt(currentDate), logs = store.logs;
+logs[d] = logs[d] || {};
+logs[d]._shuffledBlocks = logs[d]._shuffledBlocks || {};
+logs[d]._shuffledBlocks[blockId] = tokens;
+store.logs = logs;
+render();
+}
+function unshuffleBlockToday(blockId){
+const d = fmt(currentDate), logs = store.logs;
+logs[d] = logs[d] || {};
+logs[d]._shuffledBlocks = logs[d]._shuffledBlocks || {};
+logs[d]._shuffledBlocks[blockId] = 'original';
+store.logs = logs;
+render();
 }
 
 function skipBlockToday(blockId){
@@ -16353,9 +16474,7 @@ function renderChildScheduleEditor(child, prefix, isBlock){
         'The schedule belongs to the block itself — editing it here updates it in every parent block.'
       )}
     </div>` : '';
-  const startField = isBlock ? `
-    <div style="font-size:12px;color:#888;margin:8px 0 4px">${t('plan.startingFrom')}</div>
-    <input type="date" id="${prefix}-start" class="form-input" value="${startDate}">` : '';
+  const startField = `<div style="font-size:12px;color:#888;margin:8px 0 4px">${t('plan.startingFrom')}</div><input type="date" id="${prefix}-start" class="form-input" value="${startDate}">`;
   return `${sharedNote}
     <label class="day-chk" style="margin:0 0 8px">
       <input type="checkbox" class="${prefix}-awp" ${activeWithParent ? 'checked' : ''}> ${t('plan.activeWithParent')}
@@ -17359,7 +17478,7 @@ function renderPlanBlocks(){
     html += `<div class="plan-item ${dis?'disabled':''}">
       <div style="flex:1;min-width:0">
         <div class="pname">📦 ${escapeHtml(block.name)}${badge}${searchBadge}</div>
-        <div class="psched">${scheduleSummary(block.schedule)} · ${countLabel}</div>
+        <div class="psched">${scheduleSummary(block.schedule)} · ${countLabel}${block.shuffle ? ' · 🔀' : ''}</div>
         ${renderDisabledInfoHtml(dis)}
       </div>
       <button class="pdel" style="color:#6ab0ff" onclick="enterBlock('${block.id}')" title="${t('plan.open')}">✎</button>
@@ -17495,6 +17614,10 @@ function renderBlockSettings(block){
     <div style="font-size:12px;color:#888;margin-bottom:4px">${t('plan.blockName')}</div>
     <input type="text" id="blkName" class="form-input" value="${escapeHtml(block.name)}" oninput="renameCurrentBlock(this.value)">
     <div id="blkNameWarn" class="warn-text" style="display:none">${t('plan.blockNameWarn')}</div>
+    <label class="day-chk" style="margin:8px 0 0">
+<input type="checkbox" id="blkShuffle" ${block.shuffle ? 'checked' : ''} onchange="toggleBlockShuffle(this.checked)">
+${planText('Перемешивать упражнения каждый день','Shuffle exercises every day')}
+</label>
     <div style="font-size:12px;color:#888;margin:8px 0 4px">${t('plan.scheduleBlock')}</div>
     <div class="form-row">
       <label><input type="radio" name="blkSched" value="none" ${schedType==='none'?'checked':''} onchange="updateCurrentBlockSchedule()"> ${t('plan.schedNone')}</label>
@@ -17566,7 +17689,7 @@ function renderBlockChildren(block){
       html += `<div class="plan-item ${dis ? 'disabled' : ''}${hit ? ' plan-search-hit' : ''}" ${isTarget ? 'id="plan-search-target"' : ''} data-flip-key="${flipKey}">
         <div style="flex:1;min-width:0">
           <div class="pname">${nameHtml}${badge}</div>
-          <div class="psched">${awp ? '' : t('plan.independently') + ' · '}${schedLabel} · ${setsInfo}</div>
+          <div class="psched">${awp ? '' : t('plan.independently') + ' · '}${schedLabel}${child.schedule && child.schedule.startDate ? ' · ' + planText('с','from') + ' ' + child.schedule.startDate : ''} · ${setsInfo}</div>
           ${renderMarkerChipsOnly(child.id)} ${renderDisabledInfoHtml(dis)}
         </div>
         <button class="pdel" onclick="startMoveChild(${idx})" title="${t('plan.move')}">⇄</button>
@@ -17594,7 +17717,7 @@ function renderBlockChildren(block){
       html += `<div class="plan-item ${dis ? 'disabled' : ''}" data-flip-key="${flipKey}">
         <div style="flex:1;min-width:0">
           <div class="pname">📦 ${escapeHtml(nested.name)}${badge}${searchBadge}</div>
-          <div class="psched">${awp ? t('plan.withParent') : t('plan.independently')} · ${schedLabel} · ${exCount} ${plural(exCount, 'exercise')}</div>
+          <div class="psched">${awp ? t('plan.withParent') : t('plan.independently')} · ${schedLabel} · ${exCount} ${plural(exCount, 'exercise')}${nested.shuffle ? ' · 🔀' : ''}</div>
           ${renderDisabledInfoHtml(dis)}
         </div>
         <button class="pdel" onclick="startMoveChild(${idx})" title="${t('plan.move')}">⇄</button>
@@ -18275,31 +18398,46 @@ app.style.opacity = '';
 }, 150);
 }
 function toggleDone(logKey, checked){
-    const exId = logBaseId(logKey);
-    const ex = EX[exId];
-    if(!ex) return;
-    if(checked && ex.app){
-        if(!confirm(t('train.confirmApp', {name: ex.name}))){ render(); return; }
-    }
-    const d = fmt(currentDate), logs = store.logs;
-    logs[d] = logs[d] || {};
-    logs[d][logKey] = logs[d][logKey] || {};
-    if(checked && logs[d][logKey]._skipped) delete logs[d][logKey]._skipped;
-    logs[d][logKey].done = checked;
-    if(!checked){
-        const sets = logs[d][logKey].sets;
-        const hasSets = sets && sets.some(x => x && (x.w || x.r));
-        if(!hasSets && !logs[d][logKey]._skipped) delete logs[d][logKey];
-    }
-    if(logs[d]){
-        const nonMeta = Object.keys(logs[d]).filter(k => !k.startsWith('_'));
-        if(!nonMeta.length && !logs[d]._skip && !logs[d]._note && !logs[d]._skippedBlocks) delete logs[d];
-    }
-    store.logs = logs;
-
+const exId = logBaseId(logKey);
+const ex = EX[exId];
+if(!ex) return;
+const d = fmt(currentDate), logs = store.logs;
+// Нельзя отметить выполнение, если во всех подходах повторения пустые или 0.
+// Упражнения «через приложение» подтверждаются диалогом — подходы им не нужны.
+if(checked && !ex.app){
+const sets = logs[d]?.[logKey]?.sets || [];
+const hasReps = sets.some(s => s && parseFloat(s.r) > 0);
+if(!hasReps){
+showToast(bwText('Сначала заполни повторения хотя бы в одном подходе','Enter reps in at least one set first'), 'warn');
+render(); // возвращаем галочку в неотмеченное состояние
+requestAnimationFrame(() => {
+const card = document.querySelector(`.ex[data-log-key="${logKey}"]`);
+if(!card) return;
+card.classList.add('flash-invalid');
+setTimeout(() => card.classList.remove('flash-invalid'), 750);
+});
+return;
+}
+}
+if(checked && ex.app){
+if(!confirm(t('train.confirmApp', {name: ex.name}))){ render(); return; }
+}
+logs[d] = logs[d] || {};
+logs[d][logKey] = logs[d][logKey] || {};
+if(checked && logs[d][logKey]._skipped) delete logs[d][logKey]._skipped;
+logs[d][logKey].done = checked;
+if(!checked){
+const sets = logs[d][logKey].sets;
+const hasSets = sets && sets.some(x => x && (x.w || x.r));
+if(!hasSets && !logs[d][logKey]._skipped) delete logs[d][logKey];
+}
+if(logs[d]){
+const nonMeta = Object.keys(logs[d]).filter(k => !k.startsWith('_'));
+if(!nonMeta.length && !logs[d]._skip && !logs[d]._note && !logs[d]._skippedBlocks) delete logs[d];
+}
+store.logs = logs;
 // Немедленно пересчитываем кредиты после отмены или выполнения.
 syncCreditsFromLogs();
-
 render();
 const card = document.querySelector(`.ex[data-log-key="${logKey}"]`);
 if(card && !__smReduce()){
@@ -18307,6 +18445,7 @@ card.classList.add(checked ? 'flash-done' : 'flash-undo');
 setTimeout(() => card.classList.remove('flash-done', 'flash-undo'), 750);
 }
 }
+
 function onSetInput(logKey, idx, field, el){
   let v = el.value;
   if(field === 'w'){
@@ -19149,7 +19288,7 @@ s.textContent=`
 @keyframes smSheetIn{from{opacity:.4;transform:translateY(56px)}to{opacity:1;transform:none}}
 @keyframes smSheetOut{from{opacity:1;transform:none}to{opacity:0;transform:translateY(56px)}}
 @keyframes smRowIn{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:none}}
-@keyframes smCardIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes smCardIn{from{opacity:0;transform:translateY(8px)}to{transform:none}}
 @keyframes smBadgePop{0%{opacity:0;transform:scale(.4)}100%{opacity:1;transform:scale(1)}}
 @keyframes smChipOut{to{opacity:0;transform:scale(.6)}}
 @keyframes smGrowW{from{width:0}}
@@ -19157,6 +19296,7 @@ s.textContent=`
 @keyframes smChartReveal{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
 @keyframes smFlashDone{0%{box-shadow:0 0 0 0 rgba(106,176,106,.55);border-color:#6ab06a}70%{box-shadow:0 0 0 12px rgba(106,176,106,0)}100%{box-shadow:0 0 0 0 rgba(106,176,106,0)}}
 @keyframes smFlashUndo{0%{box-shadow:0 0 0 0 rgba(170,170,170,.4)}100%{box-shadow:0 0 0 10px rgba(170,170,170,0)}}
+@keyframes smFlashInvalid{0%{box-shadow:0 0 0 0 rgba(232,90,90,.5);border-color:#e85a5a}70%{box-shadow:0 0 0 12px rgba(232,90,90,0)}100%{box-shadow:0 0 0 0 rgba(232,90,90,0)}}
 @keyframes smSlideL{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
 @keyframes smSlideR{from{opacity:0;transform:translateX(-18px)}to{opacity:1;transform:none}}
 @keyframes smToastIn{from{opacity:0;transform:translateY(12px) scale(.95)}to{opacity:1;transform:none}}
@@ -19219,6 +19359,8 @@ button{-webkit-tap-highlight-color:transparent;}
 .ex-link:hover{transform:translateY(-1px);}
 .ex.flash-done{animation:smFlashDone .7s var(--sm-ease);}
 .ex.flash-undo{animation:smFlashUndo .5s var(--sm-ease);}
+.ex.flash-invalid{animation:smFlashInvalid .7s var(--sm-ease);}
+.ex.flash-invalid .set-reps-input{border-color:#e85a5a !important;box-shadow:0 0 0 2px rgba(232,90,90,.18);}
 .day-card{animation:smCardIn .32s var(--sm-ease);}
 .flip-enter{animation:smCardIn .28s var(--sm-ease);}
 
