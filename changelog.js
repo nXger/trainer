@@ -9,6 +9,44 @@
 // ============================================================
 
 const CHANGELOG = [
+    {
+version: '1.7.1',
+date: '13.12.2026',
+changes: [
+{
+ru: 'Новое упражнение: «Удары гантелями от себя стоя» — с меткой «Волейбол», нагружает переднюю дельту, грудь, трицепс, зубчатую и мышцы кора.',
+en: 'New exercise: Standing Dumbbell Punches — tagged "Volleyball", targeting front delts, chest, triceps, serratus and core.'
+},
+{
+ru: 'Перемешивание упражнений в блоке: кнопка 🔀 меняет порядок на сегодня (вместе с вложенными блоками), ↺ возвращает исходный порядок плана.',
+en: 'Shuffle exercises inside a block: the 🔀 button changes today’s order (including nested blocks), ↺ restores the original plan order.'
+},
+{
+ru: 'В настройках блока появился режим «Перемешивать упражнения каждый день»: порядок меняется сам раз в сутки и остаётся стабильным в течение дня, такие блоки помечены 🔀 в плане.',
+en: 'Block settings now offer "Shuffle exercises every day": the order changes automatically once per day and stays the same all day; such blocks are marked with 🔀 in the plan.'
+},
+{
+ru: 'У упражнений внутри блоков появилось поле «начиная с»: дата старта теперь учитывается даже при расписании «как у блока» и показывается в списке упражнений.',
+en: 'Exercises inside blocks now have a "starting from" field: the start date is respected even with the "as parent" schedule and is shown in the exercise list.'
+},
+{
+ru: 'Упражнение больше нельзя отметить выполненным с пустыми повторениями: появляется подсказка, а поля повторений подсвечиваются красным.',
+en: 'An exercise can no longer be marked as done with empty reps: a hint appears and the rep inputs are highlighted in red.'
+},
+{
+ru: 'Рейтинг растёт быстрее на больших объёмах: после 5500 кг награда увеличивается на 1 очко каждые 5000 кг вместо 10000 кг.',
+en: 'Rating grows faster at high volumes: above 5500 kg the reward increases by 1 point every 5000 kg instead of 10000 kg.'
+},
+{
+ru: 'Ускорены поиск и пересчёт рекордов: история упражнения и проверка «все подходы одинаковые» кэшируются, а поиск обновляется без лишних перерисовок.',
+en: 'Faster search and record recalculation: exercise history and the "all sets identical" check are cached, and search updates without extra re-renders.'
+},
+{
+ru: 'Выполненные и отменённые упражнения больше не мигают при обновлении списка тренировок.',
+en: 'Completed and cancelled exercises no longer flicker when the workout list updates.'
+}
+]
+},
 {
 version: '1.7.0',
 date: '12.12.2026',
