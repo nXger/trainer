@@ -10,6 +10,20 @@
 
 const CHANGELOG = [
     {
+version: '1.8.0',
+date: '18.12.2026',
+changes: [
+{
+ru: 'Блоки отдыха во вкладке «Свои»: кнопка 🛌 открывает меню, где можно добавлять и убирать периоды отдыха — с названием, расписанием, длительностью и выбором блоков плана или всего плана.',
+en: 'Rest blocks on the Custom tab: the 🛌 button opens a menu where you can add and remove rest periods — with a name, schedule, duration and a choice of plan blocks or the whole plan.'
+},
+{
+ru: 'В дни отдыха блоки плана подсвечиваются голубым, блокируются и уходят вниз списка, их упражнения помечаются ❄ в истории и календаре; расписание отдыха видно в отдельном календаре, а плановый отдых не сбрасывает серию тренировок.',
+en: 'On rest days plan blocks turn blue, are locked and move to the bottom of the list, and their exercises are marked with ❄ in history and the calendar; the rest schedule has its own calendar view, and planned rest does not break your training streak.'
+}
+]
+},
+    {
 version: '1.7.1',
 date: '13.12.2026',
 changes: [
