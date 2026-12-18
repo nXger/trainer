@@ -352,6 +352,7 @@ return { entries: list.slice(0, Math.min(3, list.length)), from: seen };
 
 function changelogBlocked(){
 if(document.hidden) return true;
+if(document.getElementById('rest-modal')) return true;
 if(document.getElementById('changelog-modal')) return true;
 if(document.getElementById('app-update-modal')) return true;
 if(document.getElementById('bw-prompt-modal')) return true;
@@ -2159,16 +2160,14 @@ if (schedule.type === 'none') return true;
 return isScheduleActive(schedule, date);
 }
 
-function processBlockTree(block, date, blocks, visited, ancestorDisabled, disableReason, blockActive) {
-  if (!block || visited.has(block.id)) return null;
-  visited.add(block.id);
-
-  const dateStr = fmt(date);
-  const blockDis = isDisabledOn(block, dateStr);
-  const myDisabled = ancestorDisabled || !!blockDis;
-  const myReason = blockDis ? blockDis.reason : disableReason;
-
-  const node = {
+function processBlockTree(block, date, blocks, visited, ancestorDisabled, disableReason, blockActive, restCtx) {
+if (!block || visited.has(block.id)) return null;
+visited.add(block.id);
+const dateStr = fmt(date);
+const blockDis = isDisabledOn(block, dateStr);
+const myDisabled = ancestorDisabled || !!blockDis;
+const myReason = blockDis ? blockDis.reason : disableReason;
+const node = {
 type: 'block',
 blockId: block.id,
 name: block.name,
@@ -2178,39 +2177,42 @@ cancelled: [],
 flatExercises: [],
 exCount: 0
 };
-
-  (block.children || []).forEach(child => {
-  const childActive = isChildEntryActive(child, date, block, blockActive, blocks);
-    const childDis = isDisabledOn(child, dateStr);
-    const childDisabled = myDisabled || !!childDis;
-    const childReason = childDis ? childDis.reason : myReason;
-
-    if (child.type === 'exercise') {
-      if (childActive) {
-        if (childDisabled) {
-          node.cancelled.push({ id: child.id, reason: childReason || 'disabled', blockName: block.name });
-        } else {
-          node.items.push({ type: 'exercise', id: child.id, sets: child.sets });
-          node.flatExercises.push(child.id);
-          node.exCount++;
-        }
-      }
-    } else if (child.type === 'block') {
-      const nested = getBlockById(blocks, child.id);
-      if (!nested) return;
-      if (childActive) {
-        const childNode = processBlockTree(nested, date, blocks, visited, childDisabled, childReason, true);
-        if (childNode && (childNode.items.length > 0 || childNode.cancelled.length > 0)) {
-          node.items.push({ type: 'block', node: childNode });
-          node.flatExercises.push(...childNode.flatExercises);
-          node.exCount += childNode.exCount;
-        }
-      }
-    }
-  });
-
-  if (node.exCount === 0 && node.cancelled.length === 0) return null;
-  return node;
+(block.children || []).forEach(child => {
+const childActive = isChildEntryActive(child, date, block, blockActive, blocks);
+const childDis = isDisabledOn(child, dateStr);
+const childDisabled = myDisabled || !!childDis;
+const childReason = childDis ? childDis.reason : myReason;
+if (child.type === 'exercise') {
+if (childActive) {
+if (childDisabled) {
+node.cancelled.push({ id: child.id, reason: childReason || 'disabled', blockName: block.name });
+} else {
+node.items.push({ type: 'exercise', id: child.id, sets: child.sets });
+node.flatExercises.push(child.id);
+node.exCount++;
+}
+}
+} else if (child.type === 'block') {
+const nested = getBlockById(blocks, child.id);
+if (!nested) return;
+// Вложенный блок накрыт отдыхом — собираем его упражнения в rested, не разворачиваем
+if (restCtx && restCtx.ids.has(child.id)) {
+getBlockExercises(nested, blocks).forEach(exId =>
+restCtx.out.push({ id: exId, blockId: child.id, blockName: nested.name }));
+return;
+}
+if (childActive) {
+const childNode = processBlockTree(nested, date, blocks, visited, childDisabled, childReason, true, restCtx);
+if (childNode && (childNode.items.length > 0 || childNode.cancelled.length > 0)) {
+node.items.push({ type: 'block', node: childNode });
+node.flatExercises.push(...childNode.flatExercises);
+node.exCount += childNode.exCount;
+}
+}
+}
+});
+if (node.exCount === 0 && node.cancelled.length === 0) return null;
+return node;
 }
 
 function getTopLevelBlocks(){
@@ -2226,135 +2228,147 @@ function getTopLevelBlocks(){
 }
 
 function getPlan(date){
-  const dateStr = fmt(date);
-  const own = ownPlanStore.get();
-  const main = [];
-  const groups = [];
-  const cancelled = [];
-  const seen = new Set();
-  const cancelledSeen = new Set();
-  const dayLog = store.logs[dateStr] || {};
-  const skippedBlocks = dayLog._skippedBlocks || {};
-  const counts = {};
-  const assignKey = (exId) => {
-    counts[exId] = (counts[exId] || 0) + 1;
-    return counts[exId] === 1 ? exId : exId + '~' + counts[exId];
-  };
-  const setsByKey = {};
+const dateStr = fmt(date);
+const own = ownPlanStore.get();
+const main = [];
+const groups = [];
+const cancelled = [];
+const rested = [];
+const seen = new Set();
+const cancelledSeen = new Set();
+const restedSeen = new Set();
+const dayLog = store.logs[dateStr] || {};
+const skippedBlocks = dayLog._skippedBlocks || {};
+const restCov = getRestCoverage(date);
+const restReason = restCov ? restCov.reason : '';
+const restUntil = restCov ? restCov.until : null;
+const addRested = (exId, blockId, blockName) => {
+if (restedSeen.has(exId) || seen.has(exId) || cancelledSeen.has(exId)) return;
+restedSeen.add(exId);
+seen.add(exId);
+rested.push({ id: exId, reason: restReason, until: restUntil, blockId: blockId || null, blockName: blockName || null, type: 'rest' });
+};
+const counts = {};
+const assignKey = (exId) => {
+counts[exId] = (counts[exId] || 0) + 1;
+return counts[exId] === 1 ? exId : exId + '~' + counts[exId];
+};
+const setsByKey = {};
 const noteSets = (logKey, sets) => {
 if(Number.isFinite(sets) && sets > 0) setsByKey[logKey] = sets;
 };
-
-  if(own && own.enabled){
-    const allBlocks = own.blocks || [];
-
-    (own.items || []).forEach(item => {
-  if(!EX[item.id]) return;
-  if(!isScheduleActive(item.schedule, date)) return;
-      const dis = isDisabledOn(item, dateStr);
-      if(dis){
-        cancelled.push({ id: item.id, reason: dis.reason, type: 'disabled' });
-        cancelledSeen.add(item.id);
-      } else {
-        const logKey = assignKey(item.id);
+if(own && own.enabled){
+const allBlocks = own.blocks || [];
+const restCtx = restCov ? { ids: restCov.ids, out: [] } : null;
+(own.items || []).forEach(item => {
+if(!EX[item.id]) return;
+if(!isScheduleActive(item.schedule, date)) return;
+if(restCov && restCov.all){ addRested(item.id, null, null); return; }
+const dis = isDisabledOn(item, dateStr);
+if(dis){
+cancelled.push({ id: item.id, reason: dis.reason, type: 'disabled' });
+cancelledSeen.add(item.id);
+} else {
+const logKey = assignKey(item.id);
 noteSets(logKey, item.sets);
 main.push(logKey);
-        seen.add(item.id);
-        groups.push({ type: 'exercise', id: item.id, logKey });
-      }
-    });
-
-    const topBlocks = getTopLevelBlocks();
-    topBlocks.forEach(block => {
-      if(skippedBlocks[block.id]){
-        groups.push({ type: 'block', blockId: block.id, name: block.name, skipped: skippedBlocks[block.id], tree: null });
-        getBlockExercises(block, allBlocks).forEach(id => seen.add(id));
-        return;
-      }
-      const blockDis = isDisabledOn(block, dateStr);
-      if (blockDis) {
-        groups.push({ type: 'block', blockId: block.id, name: block.name, disabled: blockDis, tree: null });
-        getBlockExercises(block, allBlocks).forEach(id => seen.add(id));
-        return;
-      }
-
-      const blockActive = isScheduleActive(block.schedule, date);
-      const blockOut = processBlockTree(block, date, allBlocks, new Set(), false, null, blockActive);
-
-      if (blockOut) {
-        const filterNode = (n) => {
-          const newItems = [];
-          const newCancelled = n.cancelled.filter(c => !seen.has(c.id) && !cancelledSeen.has(c.id));
-          newCancelled.forEach(c => cancelledSeen.add(c.id));
-
-          n.items.forEach(it => {
-            if (it.type === 'exercise') {
-              if (EX[it.id]) {
-                const logKey = assignKey(it.id);
+seen.add(item.id);
+groups.push({ type: 'exercise', id: item.id, logKey });
+}
+});
+const topBlocks = getTopLevelBlocks();
+topBlocks.forEach(block => {
+if(restCov && (restCov.all || restCov.ids.has(block.id))){
+groups.push({ type: 'block', blockId: block.id, name: block.name, rested: { reason: restReason, until: restUntil }, tree: null });
+getBlockExercises(block, allBlocks).forEach(id => addRested(id, block.id, block.name));
+return;
+}
+if(skippedBlocks[block.id]){
+groups.push({ type: 'block', blockId: block.id, name: block.name, skipped: skippedBlocks[block.id], tree: null });
+getBlockExercises(block, allBlocks).forEach(id => seen.add(id));
+return;
+}
+const blockDis = isDisabledOn(block, dateStr);
+if (blockDis) {
+groups.push({ type: 'block', blockId: block.id, name: block.name, disabled: blockDis, tree: null });
+getBlockExercises(block, allBlocks).forEach(id => seen.add(id));
+return;
+}
+const blockActive = isScheduleActive(block.schedule, date);
+const blockOut = processBlockTree(block, date, allBlocks, new Set(), false, null, blockActive, restCtx);
+if (blockOut) {
+const filterNode = (n) => {
+const newItems = [];
+const newCancelled = n.cancelled.filter(c => !seen.has(c.id) && !cancelledSeen.has(c.id));
+newCancelled.forEach(c => cancelledSeen.add(c.id));
+n.items.forEach(it => {
+if (it.type === 'exercise') {
+if (EX[it.id]) {
+const logKey = assignKey(it.id);
 noteSets(logKey, it.sets);
 newItems.push({ ...it, logKey });
-              }
-            } else if (it.type === 'block') {
-              if (skippedBlocks[it.node.blockId]) {
-                it.node.flatExercises.forEach(exId => {
-                  if(!cancelledSeen.has(exId) && !seen.has(exId)){
-                    cancelled.push({ id: exId, reason: skippedBlocks[it.node.blockId].reason || t('train.blockSkipped'), blockName: it.node.name, type: 'skipped' });
-                    cancelledSeen.add(exId);
-                    seen.add(exId);
-                  }
-                });
-                return;
-              }
-              const filteredChild = filterNode(it.node);
-              if (filteredChild) newItems.push({ type: 'block', node: filteredChild });
-            }
-          });
-
-          if (newItems.length === 0 && newCancelled.length === 0) return null;
-
-          let exCount = 0;
-          const flatExs = [];
-          newItems.forEach(it => {
-            if (it.type === 'exercise') { exCount++; flatExs.push(it.logKey); }
-            else { exCount += it.node.exCount; flatExs.push(...it.node.flatExercises); }
-          });
-          return { ...n, items: newItems, cancelled: newCancelled, exCount, flatExercises: flatExs };
-        };
-
-        const filteredBlock = filterNode(blockOut);
-
-        if (filteredBlock && filteredBlock.exCount > 0) {
-          filteredBlock.flatExercises.forEach(k => { main.push(k); seen.add(logBaseId(k)); });
-          filteredBlock.cancelled.forEach(c => { cancelledSeen.add(c.id); cancelled.push(c); });
-          groups.push({ type: 'block', blockId: block.id, name: block.name, tree: filteredBlock });
-        } else if (filteredBlock && filteredBlock.cancelled.length > 0) {
-          filteredBlock.cancelled.forEach(c => { cancelledSeen.add(c.id); cancelled.push(c); });
-          groups.push({ type: 'block', blockId: block.id, name: block.name, disabled: { reason: t('plan.allCancelled') }, tree: null });
-        }
-      }
-    });
-  }
-
-  customStore.list.forEach(c => {
-    if(c.deleted || seen.has(c.id) || cancelledSeen.has(c.id)) return;
-    if(isCustomActive(c, date)){
-      const logKey = assignKey(c.id);
-      main.push(logKey);
-      seen.add(c.id);
-      groups.push({ type: 'exercise', id: c.id, logKey });
-    }
-  });
-
-  Object.entries(dayLog).forEach(([id, e]) => {
-    if (id.startsWith('_') || !e || !e.adHoc) return;
-    if (main.includes(id)) return;
-    main.push(id);
-    seen.add(logBaseId(id));
-    groups.push({ type: 'adhoc', id, logKey: id });
-  });
-
-  __planSetsCache[dateStr] = setsByKey;
-return { info: [], main, groups, cancelled, after: [] };
+}
+} else if (it.type === 'block') {
+if (skippedBlocks[it.node.blockId]) {
+it.node.flatExercises.forEach(exId => {
+if(!cancelledSeen.has(exId) && !seen.has(exId)){
+cancelled.push({ id: exId, reason: skippedBlocks[it.node.blockId].reason || t('train.blockSkipped'), blockName: it.node.name, type: 'skipped' });
+cancelledSeen.add(exId);
+seen.add(exId);
+}
+});
+return;
+}
+const filteredChild = filterNode(it.node);
+if (filteredChild) newItems.push({ type: 'block', node: filteredChild });
+}
+});
+if (newItems.length === 0 && newCancelled.length === 0) return null;
+let exCount = 0;
+const flatExs = [];
+newItems.forEach(it => {
+if (it.type === 'exercise') { exCount++; flatExs.push(it.logKey); }
+else { exCount += it.node.exCount; flatExs.push(...it.node.flatExercises); }
+});
+return { ...n, items: newItems, cancelled: newCancelled, exCount, flatExercises: flatExs };
+};
+const filteredBlock = filterNode(blockOut);
+if (filteredBlock && filteredBlock.exCount > 0) {
+filteredBlock.flatExercises.forEach(k => { main.push(k); seen.add(logBaseId(k)); });
+filteredBlock.cancelled.forEach(c => { cancelledSeen.add(c.id); cancelled.push(c); });
+groups.push({ type: 'block', blockId: block.id, name: block.name, tree: filteredBlock });
+} else if (filteredBlock && filteredBlock.cancelled.length > 0) {
+filteredBlock.cancelled.forEach(c => { cancelledSeen.add(c.id); cancelled.push(c); });
+groups.push({ type: 'block', blockId: block.id, name: block.name, disabled: { reason: t('plan.allCancelled') }, tree: null });
+}
+}
+if(restCtx){
+restCtx.out.splice(0).forEach(e => addRested(e.id, e.blockId, e.blockName));
+}
+});
+}
+customStore.list.forEach(c => {
+if(c.deleted || seen.has(c.id) || cancelledSeen.has(c.id)) return;
+if(isCustomActive(c, date)){
+if(restCov && restCov.all){ addRested(c.id, null, null); return; }
+const logKey = assignKey(c.id);
+main.push(logKey);
+seen.add(c.id);
+groups.push({ type: 'exercise', id: c.id, logKey });
+}
+});
+Object.entries(dayLog).forEach(([id, e]) => {
+if (id.startsWith('_') || !e || !e.adHoc) return;
+if (main.includes(id)) return;
+main.push(id);
+seen.add(logBaseId(id));
+groups.push({ type: 'adhoc', id, logKey: id });
+});
+__planSetsCache[dateStr] = setsByKey;
+return {
+info: [], main, groups, cancelled, rested, after: [],
+rest: restCov ? { reason: restReason, until: restUntil, all: restCov.all } : null
+};
 }
 
 function isCustomActive(c, date){
@@ -11908,6 +11922,10 @@ const dayLog=store.logs[fmt(currentDate)]||{};
 </div>
   `;
     html += renderTrainingTournamentStatusHtml();
+    if(plan.rest && plan.rest.all){
+const left = plan.rest.until ? restDaysLeft(plan.rest.until) : 0;
+html += `<div class="rest-banner">🛌 ${restText('Сегодня отдых по плану','Planned rest today')} — ${escapeHtml(plan.rest.reason)}${plan.rest.until ? ` · ${restText('до','until')} ${plan.rest.until}` : ''}${left > 0 ? ` · ${left} ${plural(left,'day')}` : ''}</div>`;
+}
   if(plan.info.length)html+=`<div class="info">${plan.info.join(' · ')}</div>`;
   const dayMetaHtml=renderDayMetaHtml(dayLog,isToday,fmt(currentDate));
   html+=`<div id="day-meta" class="meta-row" style="display:${dayMetaHtml?'flex':'none'}">${dayMetaHtml}</div>`;
@@ -11948,36 +11966,37 @@ const dayLog=store.logs[fmt(currentDate)]||{};
       };
       const normalGroups = [];
 const doneGroups = [];
+const restGroups = [];
 const skippedGroups = [];
-
-// Распределяем элементы по трём группам
 plan.groups.forEach(g => {
-  // Отменённые блоки отправляем в самую последнюю очередь
-  if(g.type === 'block' && g.skipped){
-    skippedGroups.push(g);
-  }
-  // Выполненные блоки и упражнения — перед отменёнными
-  else if(isGroupDone(g)){
-    doneGroups.push(g);
-  }
-  // Остальные остаются наверху
-  else {
-    normalGroups.push(g);
-  }
+if(g.type === 'block' && g.rested){
+restGroups.push(g);
+}
+else if(g.type === 'block' && g.skipped){
+skippedGroups.push(g);
+}
+else if(isGroupDone(g)){
+doneGroups.push(g);
+}
+else {
+normalGroups.push(g);
+}
 });
-
-// Итоговый порядок:
-// 1. Обычные
-// 2. Выполненные
-// 3. Отменённые
-normalGroups.push(...doneGroups, ...skippedGroups);
+normalGroups.push(...doneGroups, ...restGroups, ...skippedGroups);
 
       html += `<h2>${t('train.main')}</h2>`;
       normalGroups.forEach(g => {
         if(g.type === 'exercise'){
           html += renderExercise(g.logKey, dayLog[g.logKey]);
         } else if(g.type === 'block'){
-          if(g.skipped){
+          if(g.rested){
+const left = g.rested.until ? restDaysLeft(g.rested.until) : 0;
+html += `<div class="block-header rest-block-header">
+ <span class="blk-icon">🛌</span>
+ <span style="flex:1;min-width:0">${escapeHtml(g.name)}</span>
+ <span class="rest-block-note">❄ ${escapeHtml(g.rested.reason)}${g.rested.until ? ` · ${restText('до','until')} ${g.rested.until}` : ''}${left > 0 ? ` · ${left} ${plural(left,'day')}` : ''}</span>
+</div>`;
+} else if(g.skipped){
   html += `<div class="block-header" style="opacity:0.6;background:#2a1a1a;border-color:#4a2020;margin-bottom:6px;display:flex;align-items:center;gap:6px">
     <span class="blk-icon">📦</span>
     <span style="flex:1">${escapeHtml(g.name)}</span>
@@ -12031,7 +12050,24 @@ normalGroups.push(...doneGroups, ...skippedGroups);
     </div>`;
   });
 }
-if(!plan.groups.length && !plan.cancelled.length){
+const coveredRest = new Set((plan.groups||[]).filter(g=>g.rested).map(g=>g.blockId));
+const restRows = (plan.rested||[]).filter(r=>!coveredRest.has(r.blockId));
+if(restRows.length){
+html += `<h2 class="rest-h">🛌 ${restText('Отдых','Rest')}</h2>`;
+restRows.forEach(r=>{
+const ex = EX[logBaseId(r.id)];
+if(!ex) return;
+html += `<div class="ex ex-rested">
+ <div class="ex-head">
+ <span style="color:#7cc0e8;font-size:14px;line-height:1">❄</span>
+ <strong style="color:#9fc8e8">${escapeHtml(getExerciseName(logBaseId(r.id)))}</strong>
+ <span class="meta" style="color:#7cc0e8;margin-left:auto">${restText('отдых','rest')}</span>
+ </div>
+ <div class="ex-last" style="color:#8fb8d8;margin-bottom:0">${escapeHtml(r.reason)}${r.blockName ? ' · ' + escapeHtml(r.blockName) : ''}${r.until ? ` · ${restText('до','until')} ${r.until}` : ''}</div>
+</div>`;
+});
+}
+if(!plan.groups.length && !plan.cancelled.length && !restRows.length){
   html += `<div class="ex" style="color:#777">
     ${t('train.noExercises')}
     <button class="mini-btn" style="margin-top:8px" onclick="setView('custom')">${t('train.setupPlan')}</button>
@@ -12068,140 +12104,164 @@ function getHistoryStartDate(){
   return dates[0]||null;
 }
 function getDayStatus(dateStr){
-  const date = new Date(dateStr+'T00:00:00');
-  const today = todayDate();
-  const todayStr = fmt(today);
-  const isFuture = date > today;
-  const isToday = dateStr === todayStr;
-  if(isFuture) return {state:'future',isToday:false,isFuture:true,date};
-  const start = getHistoryStartDate();
-  if(!isToday && (!start || dateStr < start)){
-    return {state:'before',isToday:false,isFuture:false,date};
-  }
-  const dayLog = store.logs[dateStr] || {};
-  if(dayLog._skip) return {state:'skip',reason:dayLog._skip.reason||'',isToday,isFuture:false,dayLog,date};
-  const plan = getPlan(date);
-  const expected = [...plan.main, ...plan.after].filter(k=>EX[logBaseId(k)]);
-  const cancelled = plan.cancelled || [];
-  const doneSet = new Set();
+const date = new Date(dateStr+'T00:00:00');
+const today = todayDate();
+const todayStr = fmt(today);
+const isFuture = date > today;
+const isToday = dateStr === todayStr;
+if(isFuture) return {state:'future',isToday:false,isFuture:true,date};
+const start = getHistoryStartDate();
+if(!isToday && (!start || dateStr < start)){
+return {state:'before',isToday:false,isFuture:false,date};
+}
+const dayLog = store.logs[dateStr] || {};
+if(dayLog._skip) return {state:'skip',reason:dayLog._skip.reason||'',isToday,isFuture:false,dayLog,date};
+const plan = getPlan(date);
+const expected = [...plan.main, ...plan.after].filter(k=>EX[logBaseId(k)]);
+const cancelled = plan.cancelled || [];
+const doneSet = new Set();
 Object.entries(dayLog).forEach(([id,e])=>{
-  if(id.startsWith('_')) return;
-  if(e && e.done && EX[logBaseId(id)]) doneSet.add(id);
+if(id.startsWith('_')) return;
+if(e && e.done && EX[logBaseId(id)]) doneSet.add(id);
 });
-  const doneInPlan = expected.filter(id => doneSet.has(id));
-  const missed = expected.filter(id => !doneSet.has(id));
-  const cancelledIds = new Set(cancelled.map(c => c.id));
-  const offPlan = [...doneSet].filter(id => !expected.includes(id) && !cancelledIds.has(id));
-
-  let state;
-  if(expected.length === 0){
-    if(offPlan.length > 0) state = 'offplan';
-    else if(cancelled.length > 0) state = 'cancelled';
-    else state = 'empty';
-  }
-  else if(doneInPlan.length === expected.length){state='done';}
-  else if(doneInPlan.length > 0){state='part';}
-  else{state = isToday ? 'today-none' : 'full-miss';}
-  if(isToday && state === 'part') state = 'today-part';
-
-  return {state, isToday, isFuture:false, dayLog, date, plan, expected, cancelled, doneInPlan, missed, offPlan};
+const isDoneBase = b => [...doneSet].some(k => logBaseId(k) === b);
+const rested = (plan.rested || []).filter(r => !isDoneBase(r.id));
+const doneInPlan = expected.filter(id => doneSet.has(id));
+const missed = expected.filter(id => !doneSet.has(id));
+const cancelledIds = new Set(cancelled.map(c => c.id));
+const offPlan = [...doneSet].filter(id => !expected.includes(id) && !cancelledIds.has(id));
+let state;
+if(expected.length === 0){
+if(offPlan.length > 0) state = 'offplan';
+else if(cancelled.length > 0) state = 'cancelled';
+else if(rested.length > 0) state = 'restday';
+else state = 'empty';
 }
+else if(doneInPlan.length === expected.length){state='done';}
+else if(doneInPlan.length > 0){state='part';}
+else{state = isToday ? 'today-none' : 'full-miss';}
+if(isToday && state === 'part') state = 'today-part';
+return {state, isToday, isFuture:false, dayLog, date, plan, expected, cancelled, rested, doneInPlan, missed, offPlan};
+}
+
 function renderDayCard(dateStr){
-    const status=getDayStatus(dateStr);
-    const d=new Date(dateStr+'T00:00:00');
-    const header = `<div class="day-card-header"> <span>${dayShort(d.getDay())}, ${dateStr}</span> ${status.state==='future'||status.state==='before' ? '' :`<button class="mini-btn" onclick="editDay('${dateStr}')">${t('hist.edit')}</button>`}
-    </div>`;
-    if(status.state==='before') return `<div class="day-card">${header}<div class="ex" style="color:#666">${t('hist.before')}</div></div>`;
-    if(status.state==='future'){
-        const plan = getPlan(d);
-        const expected = [...plan.main,...plan.after].filter(k=>EX[logBaseId(k)]);
-        return `<div class="day-card">${header}<div class="ex" style="color:#888">${t('hist.future', {n: expected.length})}</div></div>`;
-    }
-    const dayLog=status.dayLog||{};
-    let body='';
-    if(status.state==='skip'){
-        body+=`<div class="skip-banner">
-         <span>${t('train.skipBanner')} ${escapeHtml(status.reason||t('train.noReason'))}</span>
-         <button class="mini-btn" onclick="unskipHistoryDay('${dateStr}')">${t('train.cancelSkip')}</button>
-         </div>`;
-        return `<div class="day-card">${header}${body}</div>`;
-    }
-    body+=renderDayTonnageHtml(dateStr,dayLog);
-    if(dayLog._note){
-        body+=`<div class="ex" style="color:#aaa;font-size:13px;white-space:pre-wrap">📝 ${escapeHtml(dayLog._note)}</div>`;
-    }
-    const plan=status.plan||getPlan(d);
-    if(plan.info && plan.info.length){ body+=`<div class="info">${plan.info.join(' · ')}</div>`; }
-    const expected=status.expected||[];
-    const missed=status.missed||[];
-    const doneInPlan=status.doneInPlan||[];
-    const offPlan=status.offPlan||[];
-    if(expected.length===0 && offPlan.length===0 && !dayLog._note){
-        body+=`<div class="ex" style="color:#666">${t('hist.noActivity')}</div>`;
-    }
-    if(doneInPlan.length){
-        body+=`<h2>${t('hist.done', {done: doneInPlan.length, total: expected.length})}</h2>`;
-        doneInPlan.forEach(id=>{
-            const ex=EX[logBaseId(id)];
-            const val=ex.app?'✓':formatSets(dayLog[id]);
-            const badges=getExerciseBadges(id,dayLog[id],dateStr);
-            body+=`<div class="ex">
- <div class="hist-row">
-   <div style="display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:1;gap:3px">
-     <strong style="color:#9f9;cursor:pointer" onclick="openExerciseStats('${id}')">✓ ${escapeHtml(getExerciseName(logBaseId(id)))}</strong>
-     <span class="ex-last">${val}</span>
-   </div>
-          <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
-</div>
-${badges?`<div class="pr-row" style="margin-top:4px;margin-bottom:0">${badges}</div>`:''}
-</div>`;
-        });
-    }
-    const cancelled = status.cancelled || [];
-    if(cancelled.length){
-        body+=`<h2>${t('hist.cancelledCount', {n: cancelled.length})}</h2>`;
-        cancelled.forEach(c=>{
-            const ex = EX[c.id];
-            if(!ex) return;
-            const reasonText = c.blockName ? `${c.reason} (${c.blockName})` : (c.reason||t('train.noReason'));
-            body+=`<div class="ex ex-cancelled">
-             <div class="ex-head">
-             <span style="color:#c66;font-size:14px;line-height:1">⊘</span>
-             <strong style="text-decoration:line-through;color:#999">${escapeHtml(getExerciseName(c.id))}</strong>
-             <span class="meta" style="color:#c66">${t('train.cancelledLabel')}</span>
-             </div>
-             <div class="ex-last" style="color:#aa8;margin-bottom:0">${t('train.cancelledReason')} ${escapeHtml(reasonText)}</div>
-             </div>`;
-        });
-    }
-    if(missed.length){
-        const isT=status.isToday;
-        body+=`<h2>${isT ? t('hist.notDoneYet', {n: missed.length}) : t('hist.missed', {n: missed.length})}</h2>`;
-        missed.forEach(id=>{
-            const ex=EX[logBaseId(id)];
-            body+=`<div class="ex" style="color:${isT?'#888':'#c66'}"><strong>${isT?'○':'✗'} ${escapeHtml(getExerciseName(logBaseId(id)))}</strong></div>`;
-        });
-    }
-    if(offPlan.length){
-        body+=`<h2>${t('hist.offPlan', {n: offPlan.length})}</h2>`;
-        offPlan.forEach(id=>{
-            const ex=EX[logBaseId(id)];
-            const val=ex.app?'✓':formatSets(dayLog[id]);
-            const badges=getExerciseBadges(id,dayLog[id],dateStr);
-            body+=`<div class="ex">
- <div class="hist-row">
-   <div style="display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:1;gap:3px">
-     <strong>+ ${escapeHtml(getExerciseName(logBaseId(id)))}</strong>
-     <span class="ex-last">${val}</span>
-   </div>
-       <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
-</div>
-${badges?`<div class="pr-row" style="margin-top:4px;margin-bottom:0">${badges}</div>`:''}
-</div>`;
-        });
-    }
-    return `<div class="day-card">${header}${body}</div>`;
+const status=getDayStatus(dateStr);
+const d=new Date(dateStr+'T00:00:00');
+const header = `<div class="day-card-header"> <span>${dayShort(d.getDay())}, ${dateStr}</span> ${status.state==='future'||status.state==='before' ? '' : `<button class="mini-btn" onclick="editDay('${dateStr}')">${t('hist.edit')}</button>`} </div>`;
+if(status.state==='before') return `<div class="day-card">${header}<div class="ex" style="color:#666">${t('hist.before')}</div></div>`;
+if(status.state==='future'){
+const plan = getPlan(d);
+const expected = [...plan.main,...plan.after].filter(k=>EX[logBaseId(k)]);
+const restPreview = getRestCoverage(d);
+const restNote = restPreview ? `<div class="rest-banner" style="margin-top:8px">🛌 ${restText('Запланирован отдых','Rest scheduled')} — ${escapeHtml(restPreview.reason)}</div>` : '';
+return `<div class="day-card">${header}<div class="ex" style="color:#888">${t('hist.future', {n: expected.length})}</div>${restNote}</div>`;
 }
+const dayLog=status.dayLog||{};
+let body='';
+if(status.state==='skip'){
+body+=`<div class="skip-banner"> <span>${t('train.skipBanner')} ${escapeHtml(status.reason||t('train.noReason'))}</span> <button class="mini-btn" onclick="unskipHistoryDay('${dateStr}')">${t('train.cancelSkip')}</button> </div>`;
+return `<div class="day-card">${header}${body}</div>`;
+}
+const rested = status.rested || [];
+if(rested.length){
+const r0 = rested[0];
+const left = r0.until ? restDaysLeft(r0.until) : 0;
+body += `<div class="rest-banner">🛌 ${restText('Отдых по плану','Planned rest')} — ${escapeHtml(r0.reason)}${r0.until ? ` · ${restText('до','until')} ${r0.until}` : ''}${left > 0 ? ` · ${left} ${plural(left,'day')}` : ''}</div>`;
+}
+body+=renderDayTonnageHtml(dateStr,dayLog);
+if(dayLog._note){
+body+=`<div class="ex" style="color:#aaa;font-size:13px;white-space:pre-wrap">📝 ${escapeHtml(dayLog._note)}</div>`;
+}
+const plan=status.plan||getPlan(d);
+if(plan.info && plan.info.length){ body+=`<div class="info">${plan.info.join(' · ')}</div>`; }
+const expected=status.expected||[];
+const missed=status.missed||[];
+const doneInPlan=status.doneInPlan||[];
+const offPlan=status.offPlan||[];
+if(expected.length===0 && offPlan.length===0 && !dayLog._note && !rested.length){
+body+=`<div class="ex" style="color:#666">${t('hist.noActivity')}</div>`;
+}
+if(doneInPlan.length){
+body+=`<h2>${t('hist.done', {done: doneInPlan.length, total: expected.length})}</h2>`;
+doneInPlan.forEach(id=>{
+const ex=EX[logBaseId(id)];
+const val=ex.app?'✓':formatSets(dayLog[id]);
+const badges=getExerciseBadges(id,dayLog[id],dateStr);
+body+=`<div class="ex">
+<div class="hist-row">
+ <div style="display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:1;gap:3px">
+ <strong style="color:#9f9;cursor:pointer" onclick="openExerciseStats('${id}')">✓ ${escapeHtml(getExerciseName(logBaseId(id)))}</strong>
+ <span class="ex-last">${val}</span>
+ </div>
+ <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
+</div>
+${badges?`<div class="pr-row" style="margin-top:4px;margin-bottom:0">${badges}</div>`:''}
+</div>`;
+});
+}
+const cancelled = status.cancelled || [];
+if(cancelled.length){
+body+=`<h2>${t('hist.cancelledCount', {n: cancelled.length})}</h2>`;
+cancelled.forEach(c=>{
+const ex = EX[c.id];
+if(!ex) return;
+const reasonText = c.blockName ? `${c.reason} (${c.blockName})` : (c.reason||t('train.noReason'));
+body+=`<div class="ex ex-cancelled">
+ <div class="ex-head">
+ <span style="color:#c66;font-size:14px;line-height:1">⊘</span>
+ <strong style="text-decoration:line-through;color:#999">${escapeHtml(getExerciseName(c.id))}</strong>
+ <span class="meta" style="color:#c66">${t('train.cancelledLabel')}</span>
+ </div>
+ <div class="ex-last" style="color:#aa8;margin-bottom:0">${t('train.cancelledReason')} ${escapeHtml(reasonText)}</div>
+</div>`;
+});
+}
+if(rested.length){
+body+=`<h2 class="rest-h">🛌 ${restText('Отдых','Rest')} (${rested.length})</h2>`;
+rested.forEach(r=>{
+const ex=EX[logBaseId(r.id)];
+if(!ex) return;
+const reasonText = r.blockName ? `${r.reason} (${r.blockName})` : r.reason;
+body+=`<div class="ex ex-rested">
+ <div class="ex-head">
+ <span style="color:#7cc0e8;font-size:14px;line-height:1">❄</span>
+ <strong style="color:#9fc8e8">${escapeHtml(getExerciseName(logBaseId(r.id)))}</strong>
+ <span class="meta" style="color:#7cc0e8;margin-left:auto">${restText('отдых','rest')}</span>
+ </div>
+ <div class="ex-last" style="color:#8fb8d8;margin-bottom:0">${escapeHtml(reasonText)}${r.until ? ` · ${restText('до','until')} ${r.until}` : ''}</div>
+</div>`;
+});
+}
+if(missed.length){
+const isT=status.isToday;
+body+=`<h2>${isT ? t('hist.notDoneYet', {n: missed.length}) : t('hist.missed', {n: missed.length})}</h2>`;
+missed.forEach(id=>{
+const ex=EX[logBaseId(id)];
+body+=`<div class="ex" style="color:${isT?'#888':'#c66'}"> <strong>${isT?'○':'✗'} ${escapeHtml(getExerciseName(logBaseId(id)))}</strong> </div>`;
+});
+}
+if(offPlan.length){
+body+=`<h2>${t('hist.offPlan', {n: offPlan.length})}</h2>`;
+offPlan.forEach(id=>{
+const ex=EX[logBaseId(id)];
+const val=ex.app?'✓':formatSets(dayLog[id]);
+const badges=getExerciseBadges(id,dayLog[id],dateStr);
+body+=`<div class="ex">
+ <div class="hist-row">
+ <div style="display:flex;flex-direction:column;align-items:flex-start;min-width:0;flex:1;gap:3px">
+ <strong>+ ${escapeHtml(getExerciseName(logBaseId(id)))}</strong>
+ <span class="ex-last">${val}</span>
+ </div>
+ <button class="del-btn" title="${t('hist.deleteRecord')}" onclick="deleteHistoryEntry('${id}','${dateStr}')">✕</button>
+ </div>
+${badges?`<div class="pr-row" style="margin-top:4px;margin-bottom:0">${badges}</div>`:''}
+ </div>`;
+});
+}
+return `<div class="day-card">${header}${body}</div>`;
+}
+
+
 function renderHistory(){
   const y=calendarMonth.getFullYear();
   const m=calendarMonth.getMonth();
@@ -12252,6 +12312,11 @@ for(let day=1;day<=dim;day++){
     cancelMark=`<span class="cal-cancelled-mark" title="${t('hist.cancelledMark',{n:status.cancelled.length})}">⊘</span>`;
   }
 
+  let restMark='';
+if(!isSkip && status.rested && status.rested.length){
+restMark=`<span class="cal-rest-mark" title="${restText('Отдых','Rest')}: ${escapeHtml(status.rested[0].reason)}">❄</span>`;
+}
+
   let prsHtml='';
 if(!isSkip && (status.state==='done'||status.state==='part'||status.state==='offplan'||status.state==='today-part'||status.state==='today-none'||status.state==='full-miss')){
   const details = getDayPRDetails(dateStr);
@@ -12267,7 +12332,7 @@ if(!isSkip && (status.state==='done'||status.state==='part'||status.state==='off
     prsHtml+='</div>';
   }
 }
-  html+=`<div class="${classes.join(' ')}" ${onclick}>${tonHtml}<span class="cal-day-num">${num}</span>${prsHtml}${cancelMark}</div>`;
+  html+=`<div class="${classes.join(' ')}" ${onclick}>${tonHtml}<span class="cal-day-num">${num}</span>${prsHtml}${restMark}${cancelMark}</div>`;
 }
   html+=`</div>`;
 html += `<div class="legend">
@@ -12277,6 +12342,7 @@ html += `<div class="legend">
   <span><i class="lg-dot" style="background:#333"></i>${t('hist.legendRest')}</span>
   <span><i class="lg-dot" style="background:#1a1a1a;border:1px solid #333"></i>${t('hist.legendEmpty')}</span>
   <span><i class="lg-dot" style="background:transparent;border:1px solid #e8c44d"></i>${t('hist.legendToday')}</span>
+   <span><i class="lg-dot" style="background:#1b3a52;border:1px solid #3a6a8a"></i>${restText('Отдых','Rest')}</span>
 </div>`;
   html+=renderDayCard(selStr);
   document.getElementById('app').innerHTML=html;
@@ -16207,8 +16273,14 @@ function loadOnbPlanFromStore(){
     blockEditPath = validPath;
 }
 function saveOnbPlanToStore(){
-    ownPlanStore.set({ enabled: true, items: onbPlan.items, blocks: onbPlan.blocks || [] });
-    localStorage.setItem('planConfigured', '1');
+const prev = ownPlanStore.get();
+ownPlanStore.set({
+enabled: true,
+items: onbPlan.items,
+blocks: onbPlan.blocks || [],
+restBlocks: (prev && Array.isArray(prev.restBlocks)) ? prev.restBlocks : []
+});
+localStorage.setItem('planConfigured', '1');
 }
 
 function isCustomDirty(){
@@ -16326,6 +16398,15 @@ function deleteBlockById(blockId){
     });
   };
   collect(blockId);
+  const restList = getRestBlocks();
+let restChanged = false;
+restList.forEach(r => {
+if(Array.isArray(r.targets)){
+const kept = r.targets.filter(id => !toDelete.has(id));
+if(kept.length !== r.targets.length){ r.targets = kept; restChanged = true; }
+}
+});
+if(restChanged) saveRestBlocks(restList);
   (onbPlan.blocks || []).forEach(b => {
     b.children = (b.children || []).filter(c => !(c.type === 'block' && toDelete.has(c.id)));
   });
@@ -17905,37 +17986,41 @@ function renderPlanSearchBar(){
 })();
 
 function renderPlanBuilderContent(){
-  const isCustomMode = view === 'custom';
-  const title = isCustomMode ? t('plan.myPlan') : t('plan.buildPlan');
-  const subtitle = isCustomMode ? t('plan.addEditDisable') : t('plan.chooseExSched');
-  const btnText = isCustomMode ? t('plan.save') : t('plan.start');
-  const currentBlock = getCurrentBlock();
-  const breadcrumbHtml = renderBreadcrumb();
-  let contentHtml = '';
-  if (currentBlock) {
-    contentHtml += renderBlockSettings(currentBlock);
-    contentHtml += renderBlockChildren(currentBlock);
-  } else {
-    contentHtml += renderPlanItems();
-    contentHtml += renderPlanBlocks();
-  }
-  const addButtonsHtml = onbAdding || onbAddingBlock || editingChildIdx !== null ? '' :
-    `<button class="add-btn" onclick="onbShowAdd()">${t('plan.addExercise')}</button> ${currentBlock ? `<button class="add-btn" onclick="showAddExistingBlock()">${t('plan.addExistingBlock')}</button>` : ''} <button class="add-btn" onclick="createBlockInCurrent()">${t('plan.createBlock')}</button>`;
-  const addingFormHtml = onbAdding ? renderAddForm() : '';
-  const addingBlockHtml = onbAddingBlock ? renderAddExistingBlockList() : '';
-  const planConfigured = !!localStorage.getItem('planConfigured');
-  const formOpen = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
-  let btnDisabled = false;
-  if(tutorialState.active){
-    btnDisabled = false;
-  } else if(formOpen){
-    btnDisabled = true;
-  } else if(isCustomMode && planConfigured && !isCustomDirty()){
-    btnDisabled = true;
-  }
-  const btnAttr = btnDisabled ? 'disabled style="opacity:0.5;cursor:not-allowed"' : '';
-  const heroHtml = currentBlock ? '' : `<div class="onb-hero" style="padding-bottom:10px"> <div class="ico">🏋️</div> <h1>${title}</h1> <p>${subtitle}</p> </div>`;
-  return `${heroHtml} ${breadcrumbHtml} ${renderPlanSearchBar()} ${contentHtml} ${addButtonsHtml} ${addingFormHtml} ${addingBlockHtml} <div class="onb-actions"> <button class="primary" onclick="onbSave()" ${btnAttr}>${btnText}</button> </div>`;
+const isCustomMode = view === 'custom';
+const title = isCustomMode ? t('plan.myPlan') : t('plan.buildPlan');
+const subtitle = isCustomMode ? t('plan.addEditDisable') : t('plan.chooseExSched');
+const btnText = isCustomMode ? t('plan.save') : t('plan.start');
+const currentBlock = getCurrentBlock();
+const breadcrumbHtml = renderBreadcrumb();
+let contentHtml = '';
+if (currentBlock) {
+contentHtml += renderBlockSettings(currentBlock);
+contentHtml += renderBlockChildren(currentBlock);
+} else {
+contentHtml += renderPlanItems();
+contentHtml += renderPlanBlocks();
+}
+const restActiveCount = getActiveRestBlocks(todayDate()).length;
+const addButtonsHtml = onbAdding || onbAddingBlock || editingChildIdx !== null ? '' :
+ `<button class="add-btn" onclick="onbShowAdd()">${t('plan.addExercise')}</button>
+  ${currentBlock ? `<button class="add-btn" onclick="showAddExistingBlock()">${t('plan.addExistingBlock')}</button>` : ''}
+  <button class="add-btn" onclick="createBlockInCurrent()">${t('plan.createBlock')}</button>
+  <button class="add-btn rest-open-btn" onclick="openRestModal()">🛌 ${restText('Отдых','Rest')}${restActiveCount ? ` <span class="rest-open-badge">${restActiveCount}</span>` : ''}</button>`;
+const addingFormHtml = onbAdding ? renderAddForm() : '';
+const addingBlockHtml = onbAddingBlock ? renderAddExistingBlockList() : '';
+const planConfigured = !!localStorage.getItem('planConfigured');
+const formOpen = onbAdding || onbEditingIdx !== null || onbAddingBlock || editingChildIdx !== null;
+let btnDisabled = false;
+if(tutorialState.active){
+btnDisabled = false;
+} else if(formOpen){
+btnDisabled = true;
+} else if(isCustomMode && planConfigured && !isCustomDirty()){
+btnDisabled = true;
+}
+const btnAttr = btnDisabled ? 'disabled style="opacity:0.5;cursor:not-allowed"' : '';
+const heroHtml = currentBlock ? '' : `<div class="onb-hero" style="padding-bottom:10px"> <div class="ico">🏋️</div> <h1>${title}</h1> <p>${subtitle}</p> </div>`;
+return `${heroHtml} ${breadcrumbHtml} ${renderPlanSearchBar()} ${contentHtml} ${addButtonsHtml} ${addingFormHtml} ${addingBlockHtml} <div class="onb-actions"> <button class="primary" onclick="onbSave()" ${btnAttr}>${btnText}</button> </div>`;
 }
 
 function renderOnboarding(){
@@ -18246,6 +18331,16 @@ function generateAutoPlan(){
 
   onbPlan.blocks = newBlocks;
   onbPlan.items = [];
+  const validBlockIds = new Set(newBlocks.map(b => b.id));
+const restList2 = getRestBlocks();
+let restChanged2 = false;
+restList2.forEach(r => {
+if(Array.isArray(r.targets)){
+const kept = r.targets.filter(id => validBlockIds.has(id));
+if(kept.length !== r.targets.length){ r.targets = kept; restChanged2 = true; }
+}
+});
+if(restChanged2) saveRestBlocks(restList2);
   saveOnbPlanToStore();
   localStorage.setItem('planConfigured', '1');
   
@@ -18522,6 +18617,7 @@ const APP_BACK_OVERLAYS = [
   ['#developer-grant-modal',         () => closeDeveloperGrantModal()],
   ['#rating-modal',                  () => closeRatingModal()],
   ['#move-modal',                    () => closeMoveModal()],
+  ['#rest-modal',                    () => closeRestModal()],
   ['#fortune-modal',                 () => closeFortunePicker()],
   ['#challenges-modal',              () => closeChallengesModal()],
   ['#adhoc-modal',                   () => closeAdHocPicker()],
@@ -18626,6 +18722,398 @@ function initAppBackNavigation(){
     __navObserver.observe(document.body, { childList: true });
   }
 }
+
+/* ============================================================
+БЛОКИ ОТДЫХА — разгрузка, отпуск, восстановление.
+Хранятся в ownPlan.restBlocks → автоматически в бэкапе.
+============================================================ */
+const REST_COLORS = ['#5aa9e6','#7cc0e8','#4ec9c0','#6a8fe8','#8fd0f0','#4a7fb5'];
+let restModalEditing = null;   // null | 'new' | id
+let restCalMonth = null;
+let restCalFilter = 'all';
+function restText(ru, en){ return getLang() === 'ru' ? ru : en; }
+function restColor(idx){ return REST_COLORS[idx % REST_COLORS.length]; }
+function restDuration(r){ return Math.max(1, Math.min(60, parseInt(r.duration, 10) || 1)); }
+function getRestBlocks(){
+const own = ownPlanStore.get();
+return (own && Array.isArray(own.restBlocks)) ? own.restBlocks : [];
+}
+function saveRestBlocks(list){
+const own = ownPlanStore.get() || { enabled: true, items: [], blocks: [] };
+own.restBlocks = list;
+ownPlanStore.set(own);
+}
+function restDaysLeft(untilStr){
+if(!untilStr) return 0;
+const [uy, um, ud] = untilStr.split('-').map(Number);
+const t0 = todayDate();
+return Math.max(0, Math.round((Date.UTC(uy, um-1, ud) - Date.UTC(t0.getFullYear(), t0.getMonth(), t0.getDate())) / 86400000) + 1);
+}
+function isRestTriggerOn(rest, date){
+const s = rest.schedule || {};
+if(s.type === 'once') return !!s.startDate && fmt(date) === s.startDate;
+return isScheduleActive(s, date, s.startDate);
+}
+// Отдых активен, если где-то в окне [date-duration+1 .. date] был старт по расписанию
+function getActiveRestBlocks(date){
+const out = [];
+const d0 = new Date(date); d0.setHours(0,0,0,0);
+getRestBlocks().forEach((r, idx) => {
+const dur = restDuration(r);
+for(let back = 0; back < dur; back++){
+const d = new Date(d0); d.setDate(d.getDate() - back);
+if(isRestTriggerOn(r, d)){
+const end = new Date(d); end.setDate(end.getDate() + dur - 1);
+const until = fmt(end);
+out.push({ ...r, _idx: idx, _color: restColor(idx), _start: fmt(d), _until: until, _left: restDaysLeft(until) });
+break;
+}
+}
+});
+return out;
+}
+function getNextRestStart(r){
+const today = todayDate();
+for(let i = 0; i <= 400; i++){
+const d = new Date(today); d.setDate(d.getDate() + i);
+if(isRestTriggerOn(r, d)) return { date: fmt(d), inDays: i };
+}
+return null;
+}
+function getRestCoverage(date){
+const active = getActiveRestBlocks(date);
+if(!active.length) return null;
+const own = ownPlanStore.get();
+const blocks = (own && own.blocks) || [];
+const ids = new Set();
+let all = false;
+let until = null;
+const names = [];
+active.forEach(r => {
+names.push(r.name);
+if(!until || r._until > until) until = r._until;
+if(r.targets === 'all'){ all = true; return; }
+(r.targets || []).forEach(id => getBlockDescendantIds(blocks, id).forEach(x => ids.add(x)));
+});
+return { active, all, ids, reason: names.join(' + '), until };
+}
+function restScheduleLabel(r){
+const s = r.schedule || {};
+return s.type === 'once' ? restText('Разово','One-time') : scheduleSummary(s);
+}
+function restTargetsLabel(r){
+if(r.targets === 'all') return restText('Весь план','Whole plan');
+const blocks = (ownPlanStore.get() || {}).blocks || [];
+const names = (r.targets || []).map(id => { const b = getBlockById(blocks, id); return b ? b.name : null; }).filter(Boolean);
+return names.length ? names.join(', ') : restText('Цели не выбраны','No targets selected');
+}
+/* ---------- Модалка ---------- */
+function openRestModal(){
+restModalEditing = null;
+if(!restCalMonth){ const n = todayDate(); restCalMonth = new Date(n.getFullYear(), n.getMonth(), 1); }
+const old = document.getElementById('rest-modal');
+if(old) old.remove();
+document.body.insertAdjacentHTML('beforeend', renderRestModal());
+}
+function closeRestModal(){
+animateModalClose(document.getElementById('rest-modal'));
+}
+function refreshRestModal(){
+const old = document.getElementById('rest-modal');
+const scroll = old ? (old.querySelector('.rest-panel') || {}).scrollTop || 0 : 0;
+if(old) old.remove();
+document.body.insertAdjacentHTML('beforeend', renderRestModal());
+const root = document.getElementById('rest-modal');
+if(root){
+root.classList.add('modal-no-anim');
+const p = root.querySelector('.rest-panel');
+if(p) p.scrollTop = scroll;
+}
+}
+function restStartEdit(id){ restModalEditing = id; refreshRestModal(); }
+function restCancelEdit(){ restModalEditing = null; refreshRestModal(); }
+function restSchedUI(){
+const type = (document.querySelector('input[name="restSched"]:checked') || {}).value;
+const d = document.getElementById('rest-days-box');
+const i = document.getElementById('rest-interval-box');
+if(d) d.style.display = type === 'days' ? 'block' : 'none';
+if(i) i.style.display = type === 'interval' ? 'block' : 'none';
+}
+function restSetDuration(n){
+const el = document.getElementById('rest-duration');
+if(el) el.value = n;
+}
+function restTargetsUI(){
+const all = document.getElementById('rest-target-all').checked;
+const box = document.getElementById('rest-targets-list');
+if(box){
+box.style.opacity = all ? '.35' : '1';
+box.querySelectorAll('input').forEach(i => i.disabled = all);
+}
+}
+function restFormSave(id){
+const name = document.getElementById('rest-name').value.trim() || restText('Отдых','Rest');
+const type = (document.querySelector('input[name="restSched"]:checked') || {}).value || 'interval';
+const startDate = document.getElementById('rest-start').value || fmt(todayDate());
+const duration = Math.max(1, Math.min(60, parseInt(document.getElementById('rest-duration').value, 10) || 1));
+const schedule = { type, startDate };
+if(type === 'days'){
+const days = [...document.querySelectorAll('.rest-day:checked')].map(e => parseInt(e.value));
+if(!days.length){ alert(restText('Выбери хотя бы один день недели','Pick at least one weekday')); return; }
+schedule.days = days;
+}
+if(type === 'interval'){
+schedule.interval = Math.max(1, parseInt(document.getElementById('rest-interval').value, 10) || 28);
+}
+let targets = 'all';
+if(!document.getElementById('rest-target-all').checked){
+targets = [...document.querySelectorAll('.rest-target:checked')].map(e => e.value);
+if(!targets.length){ alert(restText('Выбери блоки плана или отметь «Весь план»','Select plan blocks or check "Whole plan"')); return; }
+}
+const list = getRestBlocks();
+if(id === 'new'){
+list.push({ id: 'rest' + Date.now().toString(36) + Math.random().toString(36).slice(2,5), name, schedule, duration, targets });
+} else {
+const i = list.findIndex(x => x.id === id);
+if(i >= 0) list[i] = { ...list[i], name, schedule, duration, targets };
+}
+saveRestBlocks(list);
+restModalEditing = null;
+refreshRestModal();
+render();
+showToast(restText('Отдых сохранён','Rest saved'));
+}
+function restDelete(id){
+const r = getRestBlocks().find(x => x.id === id);
+if(!r) return;
+if(!confirm(restText(`Удалить блок отдыха «${r.name}»?`,`Delete rest block "${r.name}"?`))) return;
+saveRestBlocks(getRestBlocks().filter(x => x.id !== id));
+if(restCalFilter === id) restCalFilter = 'all';
+if(restModalEditing === id) restModalEditing = null;
+refreshRestModal();
+render();
+}
+function shiftRestMonth(d){
+restCalMonth = new Date(restCalMonth.getFullYear(), restCalMonth.getMonth() + d, 1);
+refreshRestModal();
+}
+function restCalSetFilter(v){ restCalFilter = v; refreshRestModal(); }
+/* ---------- Календарь отдыха ---------- */
+function renderRestCalendar(){
+const m = restCalMonth;
+const y = m.getFullYear(), mo = m.getMonth();
+const rests = getRestBlocks();
+const todayStr = fmt(todayDate());
+const offset = (new Date(y, mo, 1).getDay() + 6) % 7;
+const dim = new Date(y, mo + 1, 0).getDate();
+let cells = '';
+['mon','tue','wed','thu','fri','sat','sun'].forEach(d => { cells += `<div class="rest-cal-dow">${t('dow.'+d)}</div>`; });
+for(let i = 0; i < offset; i++) cells += '<div class="rest-cal-cell empty"></div>';
+for(let day = 1; day <= dim; day++){
+const ds = `${y}-${String(mo+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+const act = getActiveRestBlocks(new Date(ds+'T00:00:00')).filter(r => restCalFilter === 'all' || r.id === restCalFilter);
+const isToday = ds === todayStr;
+const bg = act.length ? act[0]._color + '26' : 'transparent';
+const bd = isToday ? '#e8c44d' : (act.length ? act[0]._color + '66' : '#2a2a2a');
+const dots = act.map(r => `<i style="background:${r._color}"></i>`).join('');
+cells += `<div class="rest-cal-cell${isToday ? ' today' : ''}${act.length ? ' has-rest' : ''}" style="background:${bg};border-color:${bd}" title="${escapeHtml(act.map(r => r.name).join(', '))}">${day}<span class="rest-cal-dots">${dots}</span></div>`;
+}
+const filterOpts = [`<option value="all"${restCalFilter==='all'?' selected':''}>${restText('Все блоки отдыха','All rest blocks')}</option>`]
+.concat(rests.map(r => `<option value="${r.id}"${restCalFilter===r.id?' selected':''}>${escapeHtml(r.name)}</option>`)).join('');
+const legend = rests.map((r, idx) => `<span class="rest-legend-item"><i style="background:${restColor(idx)}"></i>${escapeHtml(r.name)}</span>`).join('');
+return `
+<div class="rest-cal">
+ <div class="rest-cal-head">
+   <strong>📅 ${restText('Календарь отдыха','Rest calendar')}</strong>
+   <select class="rest-cal-filter" onchange="restCalSetFilter(this.value)">${filterOpts}</select>
+ </div>
+ <div class="rest-cal-nav">
+   <button class="mini-btn" onclick="shiftRestMonth(-1)">‹</button>
+   <span>${monthName(mo)} ${y}</span>
+   <button class="mini-btn" onclick="shiftRestMonth(1)">›</button>
+ </div>
+ <div class="rest-cal-grid">${cells}</div>
+ ${legend ? `<div class="rest-legend">${legend}</div>` : ''}
+</div>`;
+}
+/* ---------- Форма ---------- */
+function renderRestForm(r){
+const isNew = !r;
+const id = isNew ? 'new' : r.id;
+const s = (r && r.schedule) || { type: 'interval', interval: 28, startDate: fmt(todayDate()) };
+const type = s.type || 'interval';
+const days = s.days || [];
+const duration = r ? restDuration(r) : 7;
+const targets = r ? r.targets : 'all';
+const selected = new Set(Array.isArray(targets) ? targets : []);
+const blocks = (ownPlanStore.get() || {}).blocks || [];
+const schedOpts = [
+['interval', t('plan.schedInterval')],
+['days', t('plan.schedDays')],
+['everyday', t('plan.schedEveryday')],
+['even', t('plan.schedEven')],
+['odd', t('plan.schedOdd')],
+['once', restText('Разово (отпуск)','One-time (vacation)')]
+];
+const targetsHtml = blocks.length
+? blocks.map(b => `<label class="day-chk" style="margin:0"><input type="checkbox" class="rest-target" value="${b.id}" ${selected.has(b.id)?'checked':''} ${targets==='all'?'disabled':''}> 📦 ${escapeHtml(b.name)}</label>`).join('')
+: `<div style="color:#777;font-size:12px">${restText('В плане пока нет блоков — можно выбрать «Весь план».','No blocks in the plan yet — you can pick "Whole plan".')}</div>`;
+return `
+<div class="rest-form">
+ <strong style="color:#bfe4f7">${isNew ? restText('Новый блок отдыха','New rest block') : restText('Настройка отдыха','Edit rest block')}</strong>
+ <div class="rest-form-label">${restText('Название','Name')}</div>
+ <input type="text" id="rest-name" class="form-input" value="${escapeHtml(r ? r.name : '')}" placeholder="${restText('Разгрузочная неделя','Deload week')}">
+ <div class="rest-form-label">${restText('Расписание стартов','Start schedule')}</div>
+ <div class="form-row">
+   ${schedOpts.map(([v, lbl]) => `<label><input type="radio" name="restSched" value="${v}" ${type===v?'checked':''} onchange="restSchedUI()"> ${lbl}</label>`).join('')}
+ </div>
+ <div id="rest-days-box" style="display:${type==='days'?'block':'none'}">
+   ${WEEK_ORDER.map(d => `<label class="day-chk"><input type="checkbox" class="rest-day" value="${d}" ${days.includes(d)?'checked':''}> ${dayShort(d)}</label>`).join('')}
+ </div>
+ <div id="rest-interval-box" style="display:${type==='interval'?'block':'none'}">
+   <input type="number" id="rest-interval" class="form-input" min="1" value="${s.interval || 28}">
+ </div>
+ <div class="rest-form-label">${restText('Дата старта','Start date')}</div>
+ <input type="date" id="rest-start" class="form-input" value="${s.startDate || fmt(todayDate())}">
+ <div class="rest-form-label">${restText('Длительность, дней','Duration, days')}</div>
+ <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+   <input type="number" id="rest-duration" class="form-input" min="1" max="60" value="${duration}" style="width:90px;flex:0 0 90px">
+   ${[1,3,7,14].map(n => `<button type="button" class="mini-btn" style="padding:5px 10px" onclick="restSetDuration(${n})">${n}</button>`).join('')}
+ </div>
+ <div style="font-size:11px;color:#8fb8d8;margin-top:5px;line-height:1.45">${restText('Отдых идёт столько дней подряд от каждого старта расписания. «Разово» — один период от даты старта.','Rest runs this many consecutive days from each schedule start. "One-time" is a single period from the start date.')}</div>
+ <div class="rest-form-label">${restText('На что действует','Applies to')}</div>
+ <label class="day-chk" style="margin:0 0 6px"><input type="checkbox" id="rest-target-all" ${targets==='all'?'checked':''} onchange="restTargetsUI()"> ${restText('Весь план (включая отдельные упражнения)','Whole plan (including loose exercises)')}</label>
+ <div id="rest-targets-list" class="rest-targets-list" style="opacity:${targets==='all'?'.35':'1'}">${targetsHtml}</div>
+ <div style="font-size:11px;color:#8fb8d8;margin-top:5px">${restText('Вложенные блоки учитываются автоматически.','Nested blocks are included automatically.')}</div>
+ <div style="display:flex;gap:8px;margin-top:12px">
+   <button class="mini-btn" style="flex:1" onclick="restCancelEdit()">${t('plan.cancel')}</button>
+   <button class="mini-btn" style="flex:2;background:#1b3a52;border-color:#3a6a8a;color:#bfe4f7" onclick="restFormSave('${id}')">${t('plan.save')}</button>
+ </div>
+</div>`;
+}
+function renderRestCard(r, idx){
+const color = restColor(idx);
+const active = getActiveRestBlocks(todayDate()).find(a => a.id === r.id);
+let statusHtml;
+if(active){
+statusHtml = `<span class="rest-badge is-active">❄ ${restText('Идёт сейчас','Active now')} · ${restText('осталось','left')} ${active._left} ${plural(active._left,'day')}</span>`;
+} else {
+const next = getNextRestStart(r);
+statusHtml = next
+? `<span class="rest-badge">${restText('Старт','Starts')} ${next.date}${next.inDays === 0 ? '' : ` · ${restText('через','in')} ${next.inDays} ${plural(next.inDays,'day')}`}</span>`
+: `<span class="rest-badge is-off">${restText('Не запланирован','Not scheduled')}</span>`;
+}
+return `
+<div class="rest-card" style="border-left:3px solid ${color}">
+ <div style="flex:1;min-width:0">
+   <div class="rest-card-name"><i style="background:${color}"></i>${escapeHtml(r.name)}</div>
+   <div class="rest-card-meta">${restScheduleLabel(r)} · ${restDuration(r)} ${plural(restDuration(r),'day')} · ${escapeHtml(restTargetsLabel(r))}</div>
+   ${statusHtml}
+ </div>
+ <button class="pdel" style="color:#6ab0ff" onclick="restStartEdit('${r.id}')" title="${t('plan.edit')}">✎</button>
+ <button class="pdel" onclick="restDelete('${r.id}')" title="${t('plan.delete')}">✕</button>
+</div>`;
+}
+function renderRestModal(){
+const rests = getRestBlocks();
+const active = getActiveRestBlocks(todayDate());
+const editing = restModalEditing === 'new'
+? renderRestForm(null)
+: restModalEditing
+? renderRestForm(rests.find(r => r.id === restModalEditing) || null)
+: '';
+const listHtml = restModalEditing ? '' : (rests.length
+? rests.map((r, idx) => renderRestCard(r, idx)).join('')
+: `<div class="rest-empty">${restText('Блоков отдыха пока нет. Добавь разгрузочную неделю или отпуск — план сам подсветит и заблокирует нужные дни.','No rest blocks yet. Add a deload week or a vacation — the plan will mark and block the right days automatically.')}</div>`);
+const activeStrip = active.length
+? `<div class="rest-active-strip">❄ ${restText('Сейчас отдыхает','Resting now')}: ${active.map(r => `<span style="color:${r._color}">${escapeHtml(r.name)}</span>`).join(', ')} · ${restText('до','until')} ${active.reduce((m, r) => r._until > m ? r._until : m, active[0]._until)}</div>`
+: '';
+return `
+<div id="rest-modal" onclick="if(event.target===this)closeRestModal()">
+ <div class="rest-panel">
+   <div class="rest-head">
+     <div style="min-width:0;flex:1">
+       <h2>🛌 ${restText('Отдых','Rest')}</h2>
+       <p>${restText('Плановые паузы: разгрузка, отпуск, восстановление. В дни отдыха блоки плана блокируются и уходят вниз списка.','Planned pauses: deload, vacation, recovery. On rest days plan blocks are locked and move to the bottom.')}</p>
+     </div>
+     <button class="rating-modal-close" onclick="closeRestModal()">×</button>
+   </div>
+   ${activeStrip}
+   ${listHtml}
+   ${editing}
+   ${restModalEditing ? '' : `<button class="add-btn" style="margin-top:10px;background:#1b3a52;border-color:#3a6a8a;color:#bfe4f7" onclick="restStartEdit('new')">＋ ${restText('Добавить блок отдыха','Add rest block')}</button>`}
+   ${renderRestCalendar()}
+   <button class="rest-done" onclick="closeRestModal()">${t('common.close')}</button>
+ </div>
+</div>`;
+}
+document.addEventListener('keydown', e => {
+if(e.key === 'Escape' && document.getElementById('rest-modal')) closeRestModal();
+});
+/* ---------- Стили ---------- */
+(function injectRestStyles(){
+if(document.getElementById('rest-styles')) return;
+const s = document.createElement('style');
+s.id = 'rest-styles';
+s.textContent = `
+#rest-modal{position:fixed;inset:0;z-index:10060;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box;animation:smFadeIn var(--sm-med) var(--sm-ease);}
+.rest-panel{width:100%;max-width:560px;max-height:90vh;overflow-y:auto;padding:16px;box-sizing:border-box;background:linear-gradient(165deg,#16222c,#171717 55%);border:1px solid #2e4a5e;border-radius:15px;color:#eee;animation:smPopIn var(--sm-med) var(--sm-ease);scrollbar-width:thin;scrollbar-color:#3a6a8a #121a20;}
+.rest-panel::-webkit-scrollbar{width:9px;}
+.rest-panel::-webkit-scrollbar-track{background:#121a20;border-radius:8px;}
+.rest-panel::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#2e4a5e,#5aa9e6);border-radius:8px;border:2px solid #121a20;}
+.rest-panel::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#3a6a8a,#7cc0e8);}
+.rest-head{display:flex;gap:10px;align-items:flex-start;margin-bottom:12px;}
+.rest-head h2{margin:0 0 4px;font-size:19px;color:#bfe4f7;}
+.rest-head p{margin:0;font-size:11.5px;color:#8fb8d8;line-height:1.5;}
+.rest-active-strip{padding:9px 11px;margin-bottom:10px;border:1px solid #3a6a8a;border-radius:9px;background:#14242f;color:#bfe4f7;font-size:12px;line-height:1.5;}
+.rest-card{display:flex;gap:6px;align-items:flex-start;padding:11px 10px;margin-bottom:8px;background:#1b242c;border:1px solid #2a3a46;border-radius:10px;}
+.rest-card-name{font-size:14px;font-weight:700;color:#dceefb;display:flex;align-items:center;gap:7px;}
+.rest-card-name i{width:9px;height:9px;border-radius:50%;flex:0 0 auto;}
+.rest-card-meta{font-size:11px;color:#8fb8d8;margin-top:4px;line-height:1.45;}
+.rest-badge{display:inline-block;margin-top:7px;padding:3px 9px;border-radius:20px;border:1px solid #3a4a56;background:#1a2530;color:#9ab8cc;font-size:10.5px;}
+.rest-badge.is-active{border-color:#3a6a8a;background:#1b3a52;color:#bfe4f7;}
+.rest-badge.is-off{opacity:.6;}
+.rest-empty{padding:14px;border:1px dashed #2e4a5e;border-radius:10px;color:#8fb8d8;font-size:12px;line-height:1.6;background:#141d24;}
+.rest-form{padding:13px;border:1px solid #3a6a8a;border-radius:11px;background:#14242f;}
+.rest-form-label{font-size:12px;color:#8fb8d8;margin:11px 0 5px;}
+.rest-targets-list{display:flex;flex-direction:column;gap:4px;max-height:180px;overflow-y:auto;padding:8px;border:1px solid #2a3a46;border-radius:8px;background:#121c24;scrollbar-width:thin;scrollbar-color:#3a6a8a #121a20;}
+.rest-targets-list::-webkit-scrollbar{width:8px;}
+.rest-targets-list::-webkit-scrollbar-track{background:#121a20;}
+.rest-targets-list::-webkit-scrollbar-thumb{background:#3a6a8a;border-radius:8px;}
+.rest-cal{margin-top:14px;padding:12px;border:1px solid #2a3a46;border-radius:11px;background:#141d24;}
+.rest-cal-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;}
+.rest-cal-head strong{font-size:13px;color:#bfe4f7;}
+.rest-cal-filter{background:#121c24;border:1px solid #2e4a5e;color:#bfe4f7;border-radius:7px;padding:5px 8px;font-size:11.5px;font-family:inherit;max-width:200px;}
+.rest-cal-nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;color:#dceefb;font-size:13px;}
+.rest-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;}
+.rest-cal-dow{text-align:center;font-size:9.5px;color:#7f9cb0;padding:2px 0;text-transform:uppercase;}
+.rest-cal-cell{position:relative;min-height:34px;padding:4px 2px 10px;text-align:center;border:1px solid #2a2a2a;border-radius:6px;font-size:11.5px;color:#cfe3f2;box-sizing:border-box;}
+.rest-cal-cell.empty{border-color:transparent;}
+.rest-cal-cell.today{font-weight:700;color:#e8c44d;}
+.rest-cal-cell.has-rest{color:#eaf6ff;}
+.rest-cal-dots{position:absolute;left:0;right:0;bottom:3px;display:flex;justify-content:center;gap:2px;}
+.rest-cal-dots i{width:5px;height:5px;border-radius:50%;}
+.rest-legend{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:9px;font-size:10.5px;color:#9ab8cc;}
+.rest-legend-item{display:inline-flex;align-items:center;gap:5px;}
+.rest-legend-item i{width:8px;height:8px;border-radius:50%;}
+.rest-done{width:100%;margin-top:13px;padding:11px;border-radius:9px;border:1px solid #3a4a56;background:#1a2530;color:#dceefb;font-size:13px;font-family:inherit;cursor:pointer;}
+.rest-open-btn{background:#1b3a52 !important;border-color:#3a6a8a !important;color:#bfe4f7 !important;}
+.rest-open-badge{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:20px;background:#5aa9e6;color:#0e1a24;font-size:11px;font-weight:800;}
+.rest-banner{margin:0 0 10px;padding:9px 12px;border:1px solid #3a6a8a;border-radius:9px;background:linear-gradient(150deg,#16283a,#14202c);color:#bfe4f7;font-size:12.5px;line-height:1.5;}
+.rest-block-header{background:#16232e !important;border-color:#2e4a5e !important;color:#9fc8e8 !important;cursor:default !important;opacity:.9;}
+.rest-block-note{font-size:10.5px;color:#7cc0e8;text-align:right;line-height:1.4;}
+.ex-rested{border-color:#2e4a5e !important;background:#141f28 !important;}
+.rest-h{color:#7cc0e8;}
+.cal-rest-mark{position:absolute;top:2px;left:3px;font-size:9px;color:#7cc0e8;line-height:1;}
+.cal-day.state-restday{background:#1b3a52;border-color:#3a6a8a;}
+@media(max-width:430px){
+.rest-panel{padding:12px;}
+.rest-cal-cell{min-height:30px;font-size:10.5px;}
+.rest-block-note{max-width:45%;}
+}
+`;
+document.head.appendChild(s);
+})();
 
 /* ---------- PWA ---------- */
 let deferredPrompt=null;
